@@ -1078,6 +1078,23 @@ class ZedVpnService : VpnService() {
                                 LogBus.append("W/Aether Smart 2: no candidate seen; moving to the next native Aether profile")
                                 break
                             }
+                            // Diagnose the native Aether listener separately from the Xray
+                            // front. A healthy Xray process alone does not prove its upstream
+                            // SOCKS chain is carrying traffic.
+                            val nativeReady = runCatching {
+                                TunnelReadiness.verifyAny(
+                                    aetherPort,
+                                    timeoutMs = if (engine.candidateSeen) 12_000 else 2_500,
+                                    hosts = listOf("cp.cloudflare.com", "www.cloudflare.com", "example.com"),
+                                    connectTimeoutMs = 1_200,
+                                )
+                            }.getOrDefault(false)
+                            if (!nativeReady) {
+                                kotlinx.coroutines.delay(500)
+                                continue
+                            }
+                            LogBus.append("I/Aether Smart 2: native SOCKS listener ready on 127.0.0.1:$aetherPort")
+
                             attemptReady = runCatching {
                                 TunnelReadiness.verifyAny(
                                     socksPort,
@@ -1086,6 +1103,9 @@ class ZedVpnService : VpnService() {
                                     connectTimeoutMs = 1_200,
                                 )
                             }.getOrDefault(false)
+                            if (!attemptReady) {
+                                LogBus.append("W/Aether Smart 2: native SOCKS is reachable, but Xray front on 127.0.0.1:$socksPort did not pass traffic")
+                            }
                             if (attemptReady) {
                                 engine.scanResult?.let { selected ->
                                     val inner = selected.innerEndpoint?.let { " · inner $it" }.orEmpty()
