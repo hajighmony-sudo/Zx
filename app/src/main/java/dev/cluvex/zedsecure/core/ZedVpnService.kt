@@ -1143,7 +1143,7 @@ class ZedVpnService : VpnService() {
                     "Aether Smart 2 could not establish a native Aether route" +
                         lastDetail.takeIf { it.isNotBlank() }?.let { ": $it" }.orEmpty()
                 }
-                bridgeEngine(descriptor, aetherPort, tunMtu, verifyTraffic = true) return@launch
+                if (!bridgeEngine(descriptor, aetherPort, tunMtu, verifyTraffic = true)) return@launch
                 VpnManager.activeSocksPort = aetherPort
                 LogBus.append("I/Aether Smart 2: native Aether primary engine and Xray DNS/routing front are ready")
                 finishConnected()
