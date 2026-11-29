@@ -32,7 +32,7 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.withTimeoutOrNull
 
 /**
- * Smart 2 dialog – fully network-driven.
+ * Smart 2 dialog – fully network-driven (Supreme).
  *
  * Only manual control exposed to the user: Protocol selection
  * (AUTOMATIC / MASQUE_H3 / MASQUE_H2 / WireGuard / Gool / MASQUE×2 / Hybrid).
@@ -86,16 +86,22 @@ internal fun AetherSmart2Dialog(
             append(networkLabel)
             if (ipv6) append(" · IPv6")
             probe?.countryCode?.let { append(" · $it") }
+            probe?.isp?.let { append(" · $it") }
             probe?.edgeMs?.let { append(" · edge ${it}ms") }
             append("\n")
             append(generated.antiDpi.summary)
+            append("\nHostility: ${generated.antiDpi.hostilityScore}/100 · Scan: ${generated.aetherProfile.scanMode}")
             if (generated.preferredDns.isNotEmpty()) {
                 append("\nDNS: ")
-                append(generated.preferredDns.take(3).joinToString())
+                append(generated.preferredDns.take(4).joinToString())
             }
             if (generated.preferredSnis.isNotEmpty()) {
                 append("\nSNI: ")
-                append(generated.preferredSnis.take(2).joinToString())
+                append(generated.preferredSnis.take(3).joinToString())
+            }
+            if (generated.networkFingerprintSummary.isNotBlank()) {
+                append("\n")
+                append(generated.networkFingerprintSummary)
             }
         }
         scanning = false
@@ -103,7 +109,7 @@ internal fun AetherSmart2Dialog(
 
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text("Aether · Smart 2") },
+        title = { Text("Aether · Smart 2 · Supreme") },
         text = {
             Column(
                 modifier = Modifier
@@ -111,7 +117,6 @@ internal fun AetherSmart2Dialog(
                     .verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                // ---------- Only manual control ----------
                 Text(
                     "پروتکل (تنها انتخاب دستی)",
                     style = MaterialTheme.typography.labelMedium,
@@ -130,7 +135,7 @@ internal fun AetherSmart2Dialog(
                     ) {
                         CircularProgressIndicator()
                         Text(
-                            "در حال تشخیص شبکه، IPv6، DNS، SNI و سطح DPI…",
+                            "در حال تشخیص شبکه، IPv6، DNS، SNI، خصومت DPI و انتخاب پشته ضد فیلتر…",
                             style = MaterialTheme.typography.bodySmall,
                         )
                     }
@@ -151,16 +156,27 @@ internal fun AetherSmart2Dialog(
                         color = MaterialTheme.colorScheme.primary,
                     )
 
-                    if (profile!!.antiDpi.mode == "dual") {
-                        Text(
-                            "⚔ Dual-Attack فعال: گلوله (Reality Punch) + خمپاره (جدیدترین + قدیمی‌ترین روش‌ها)",
+                    when (profile!!.antiDpi.mode) {
+                        "dual" -> Text(
+                            "⚔ Dual-Attack: گلوله (Reality Punch) + خمپاره (جدیدترین + قدیمی‌ترین) · " +
+                                "${profile!!.antiDpi.techniques.size} techniques",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.tertiary,
+                        )
+                        "bullet" -> Text(
+                            "🎯 Bullet: ضربه مستقیم Reality Punch · ${profile!!.antiDpi.techniques.size} techniques",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.secondary,
+                        )
+                        else -> Text(
+                            "Anti-DPI Auto · score ${profile!!.antiDpi.hostilityScore} · " +
+                                "${profile!!.antiDpi.techniques.size} techniques",
+                            style = MaterialTheme.typography.bodySmall,
                         )
                     }
 
                     Text(
-                        "Xray DNS/Routing · Iranian DNS priority · FakeDNS · SOCKS / HTTP / Mixed · IPv4/IPv6",
+                        "Xray helper · Iranian DNS priority · FakeDNS · native traffic path",
                         style = MaterialTheme.typography.bodySmall,
                     )
 
