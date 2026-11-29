@@ -7,7 +7,7 @@ import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 
 /**
- * Aether Smart 2 – fully network-driven profile.
+ * Aether Smart 2 – fully network-driven profile (Supreme tier).
  *
  * Only manual control: protocol selection (including AUTOMATIC).
  * Everything else (DNS, SNI, Noize, Fragment, ECH, Scan, Anti-DPI stack,
@@ -24,12 +24,12 @@ data class AetherSmart2Profile(
     val hasIpv6: Boolean = false,
     val dnsPreference: String = "smartguard",
     val xrayConfigTemplate: String = "",
-    /** Native Aether WARP/MASQUE/WireGuard profile; Xray remains the DNS/routing front. */
+    /** Native Aether WARP/MASQUE/WireGuard profile; Xray remains the DNS/routing front helper. */
     val aetherProfile: AetherProfile = AetherProfile(
         profileName = "Aether · Smart 2",
         smartFailover = true,
     ),
-    // ---------- New Smart-2 fields (optional for older decoders) ----------
+    // ---------- Smart-2 fields (optional for older decoders) ----------
     /** Only user-facing choice. AUTOMATIC lets the engine pick from live evidence. */
     val protocolChoice: String = ProtocolChoice.AUTOMATIC.name,
     val antiDpi: AntiDpiStack = AntiDpiStack(),
@@ -68,7 +68,7 @@ data class AetherSmart2Profile(
         private val codec = Json { ignoreUnknownKeys = true; isLenient = true }
 
         /**
-         * Full Smart-2 builder.
+         * Full Smart-2 builder (Supreme).
          *
          * @param protocolChoice only manual input; AUTOMATIC = evidence-based selection
          */
@@ -88,7 +88,7 @@ data class AetherSmart2Profile(
             val preferIran = country.equals("IR", ignoreCase = true) ||
                 (probe?.ooniAnomalyPercent ?: 0) >= 40
 
-            // ---------- Anti-DPI stack (11 methods + dual attack) ----------
+            // ---------- Anti-DPI Supreme (11 methods + Dual-Attack + hostility score) ----------
             val antiDpi = AntiDpiStack.buildFromProbe(probe, country, preferIran)
 
             // ---------- Protocol decision (only manual or AUTOMATIC) ----------
@@ -98,7 +98,7 @@ data class AetherSmart2Profile(
                     (protocolChoice == ProtocolChoice.AUTOMATIC && probe?.udpReachable == false)
                 )
 
-            // ---------- Aether core from evidence ----------
+            // ---------- Aether core from evidence + Anti-DPI ----------
             val smartAether = AetherSmartConfig.build(
                 AetherSmartInput(
                     network = network,
@@ -127,14 +127,15 @@ data class AetherSmart2Profile(
                 fragmentSize = antiDpi.fragmentSize,
                 fragmentDelay = antiDpi.fragmentDelay,
                 ech = antiDpi.echEnabled,
-                // Keep ECH resolver pinned; Iranian DNS is applied on Xray front
                 echDns = "https://cloudflare-dns.com/dns-query@address=1.1.1.1@sni=cloudflare-dns.com",
-                // Speed bias: avoid ironclad unless Dual-Attack is fully engaged
-                scanMode = when {
-                    antiDpi.mode == "dual" && antiDpi.mortarEnabled && antiDpi.bulletEnabled -> "thorough"
-                    antiDpi.mode == "dual" -> "balanced"
-                    antiDpi.fragmentEnabled || antiDpi.echEnabled -> "balanced"
-                    else -> "turbo"
+                // Supreme: prefer AntiDpiStack.scanBias (turbo / balanced / thorough)
+                scanMode = antiDpi.scanBias.ifBlank {
+                    when {
+                        antiDpi.hostilityScore >= 70 -> "thorough"
+                        antiDpi.mode == "dual" -> "balanced"
+                        antiDpi.fragmentEnabled || antiDpi.echEnabled -> "balanced"
+                        else -> "turbo"
+                    }
                 },
             )
 
@@ -148,7 +149,7 @@ data class AetherSmart2Profile(
             }
 
             val orderedDns = IranianAssets.orderedDns(preferIran)
-            val dnsIps = orderedDns.flatMap { it.ips }.distinct().take(8)
+            val dnsIps = orderedDns.flatMap { it.ips }.distinct().take(10)
             val snis = IranianAssets.orderedSnis(preferIran)
 
             val fingerprint = buildString {
@@ -156,8 +157,15 @@ data class AetherSmart2Profile(
                 if (hasIpv6) append(" · IPv6")
                 probe?.countryCode?.let { append(" · $it") }
                 probe?.isp?.let { append(" · $it") }
-                append(" · loss=${probe?.edgeLossPercent ?: "?"}%)")
-                if (antiDpi.mode == "dual") append(" · Dual-Attack")
+                append(" · loss=${probe?.edgeLossPercent ?: "?"}%")
+                append(" · hostility=${antiDpi.hostilityScore}")
+                when (antiDpi.mode) {
+                    "dual" -> append(" · Dual-Attack")
+                    "bullet" -> append(" · Bullet")
+                    else -> append(" · Auto")
+                }
+                append(" · ${antiDpi.techniques.size} techniques")
+                append(" · scan=${smartAether.scanMode}")
             }
 
             return AetherSmart2Profile(
@@ -176,13 +184,13 @@ data class AetherSmart2Profile(
                 protocolChoice = protocolChoice.name,
                 antiDpi = antiDpi,
                 preferredDns = dnsIps,
-                preferredSnis = snis.take(8),
+                preferredSnis = snis.take(12),
                 networkFingerprintSummary = fingerprint,
             )
         }
 
         /**
-         * Maps ProtocolChoice (+ live evidence) → native Aether protocol string.
+         * Maps ProtocolChoice (+ live evidence + hostility) → native Aether protocol string.
          */
         private fun resolveProtocol(
             choice: ProtocolChoice,
@@ -200,17 +208,21 @@ data class AetherSmart2Profile(
                 }
             }
 
-            // AUTOMATIC evidence ladder
             val udpOk = probe?.udpReachable != false
             val sniOk = probe?.tlsSniReachable != false
             val tcpOk = probe?.tcp443Reachable != false
-            val hostile = antiDpi.mode == "dual" && antiDpi.mortarEnabled
+            val hostile = antiDpi.hostilityScore >= 55 ||
+                (antiDpi.mode == "dual" && antiDpi.mortarEnabled)
 
             return when {
-                hostile && !udpOk -> "gool"          // climb over the wall
-                hostile -> "masque"                  // still try direct punch first
-                !udpOk && tcpOk -> "masque"          // HTTP/2 path will be forced by http2 flag
+                // Climb over the wall when UDP is dead under hard DPI
+                hostile && !udpOk -> "gool"
+                // Direct punch preferred when MASQUE still viable
+                hostile && udpOk -> "masque"
+                // Force H2 path when UDP blocked but TCP lives
+                !udpOk && tcpOk -> "masque"
                 !sniOk -> "masque"
+                antiDpi.multiPathMasque -> "masque"
                 else -> "masque"
             }
         }
@@ -225,8 +237,8 @@ data class AetherSmart2Profile(
             Json { encodeDefaults = true }.encodeToString(profile.copy(marker = MARKER))
 
         /**
-         * Xray acts only as local DNS + routing front template (profile identity).
-         * Live data plane for Smart 2 uses native Aether SOCKS + bridgeEngine (Aether-1 path).
+         * Xray acts only as local DNS + routing front template (helper).
+         * Live data plane for Smart 2 uses native Aether SOCKS + bridgeEngine.
          */
         private fun buildXrayConfig(
             preferCloudflare: Boolean,
@@ -236,14 +248,17 @@ data class AetherSmart2Profile(
             dnsIps: List<String>,
         ): String {
             val queryStrategy = if (hasIpv6) "UseIP" else "UseIPv4"
+            val dohList = IranianAssets.preferredDoh(preferIran)
 
             val dnsServers = buildString {
                 append("""{"address":"fakedns","domains":["domain:ir","geosite:category-ir","geosite:private"]},""")
-                dnsIps.take(4).forEach { ip ->
+                dnsIps.take(5).forEach { ip ->
                     append("""{"address":"$ip","domains":["domain:ir","geosite:category-ir","geosite:private"],"expectIPs":["geoip:ir","geoip:private"]},""")
                 }
                 if (preferIran) {
-                    append("""{"address":"https://free.shecan.ir/dns-query","domains":["geosite:geolocation-!cn"]},""")
+                    dohList.take(2).forEach { doh ->
+                        append("""{"address":"$doh","domains":["geosite:geolocation-!cn"]},""")
+                    }
                 }
                 if (preferCloudflare || !preferIran) {
                     append("""{"address":"https://cloudflare-dns.com/dns-query"},""")
@@ -261,6 +276,11 @@ data class AetherSmart2Profile(
                       "dns.shecan.ir": ["178.22.122.100","185.51.200.2"],
                 """.trimIndent()
             } else ""
+
+            val remarksMode = when {
+                antiDpi.mode == "dual" -> "dual-h${antiDpi.hostilityScore}"
+                else -> antiDpi.mode
+            }
 
             return """
                 {
@@ -343,7 +363,7 @@ data class AetherSmart2Profile(
                       "12": { "connIdle": 12, "downlinkOnly": 0, "uplinkOnly": 0 }
                     }
                   },
-                  "remarks": "Aether-Smart-2-${antiDpi.mode}",
+                  "remarks": "Aether-Smart-2-$remarksMode",
                   "routing": {
                     "domainStrategy": "AsIs",
                     "domainMatcher": "hybrid",
