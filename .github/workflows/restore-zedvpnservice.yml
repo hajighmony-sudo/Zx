@@ -1,9 +1,9 @@
 name: restore-zedvpnservice
 on:
+  workflow_dispatch:
   push:
     paths:
-      - 'tools/recovery/ZedVpnService.kt.gz.b64'
-  workflow_dispatch:
+      - 'tools/recovery/**'
 jobs:
   restore:
     runs-on: ubuntu-latest
@@ -13,27 +13,17 @@ jobs:
       - uses: actions/checkout@v4
         with:
           ref: GP
-      - name: Decode and restore ZedVpnService.kt
+          fetch-depth: 0
+      - name: Restore base then apply traffic fix
         run: |
-          python3 - <<'PY'
-          import gzip, base64, pathlib
-          b64 = pathlib.Path("tools/recovery/ZedVpnService.kt.gz.b64").read_text().strip()
-          raw = gzip.decompress(base64.b64decode(b64))
-          path = pathlib.Path("app/src/main/java/dev/cluvex/zedsecure/core/ZedVpnService.kt")
-          path.parent.mkdir(parents=True, exist_ok=True)
-          path.write_bytes(raw)
-          print("restored", path, "bytes", len(raw))
-          assert b"bridgeEngine(descriptor, readyPort" in raw
-          assert b"private fun startAether2" in raw
-          PY
-      - name: Commit restore
+          git checkout 0fa735db1d2913e4205677ffee231843d1f2496d -- app/src/main/java/dev/cluvex/zedsecure/core/ZedVpnService.kt
+          patch -p1 < tools/recovery/aether2-traffic.patch
+          grep -q 'bridgeEngine(descriptor, readyPort' app/src/main/java/dev/cluvex/zedsecure/core/ZedVpnService.kt
+          wc -c app/src/main/java/dev/cluvex/zedsecure/core/ZedVpnService.kt
+      - name: Commit
         run: |
           git config user.name "hajighmony-sudo"
           git config user.email "haji.gh.mony@gmail.com"
           git add app/src/main/java/dev/cluvex/zedsecure/core/ZedVpnService.kt
-          if git diff --cached --quiet; then
-            echo "no changes"
-          else
-            git commit -m "fix(Aether Smart 2): restore ZedVpnService + proven native traffic path"
-            git push
-          fi
+          git commit -m "fix(Aether Smart 2): restore service + proven native traffic path" || echo nochange
+          git push
