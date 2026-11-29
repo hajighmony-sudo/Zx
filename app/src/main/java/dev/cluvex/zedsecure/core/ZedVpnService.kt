@@ -1,4 +1,1 @@
-package dev.cluvex.zedsecure.core
-
-// TEMPORARY minimal restore marker - will be replaced immediately
-class ZedVpnServicePlaceholder
+RECOVER_FROM_LOCAL_COMMIT
