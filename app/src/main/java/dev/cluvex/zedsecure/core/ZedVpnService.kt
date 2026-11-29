@@ -697,6 +697,7 @@ class ZedVpnService : VpnService() {
     private fun startSingBox(configJson: String, appSettings: AppSettings) {
         VpnManager.setActiveKind(kind)
         advance(VpnNotifications.Stage.Engine)
+        val aetherPort = LocalPorts.AETHER2_SOCKS
         val engine = SingBoxEngine(
             service = this,
             session = remark,
@@ -761,13 +762,14 @@ class ZedVpnService : VpnService() {
         killSwitchEnabled = false
         VpnManager.setActiveKind(kind)
         advance(VpnNotifications.Stage.Engine)
+        val aetherPort = LocalPorts.AETHER2_SOCKS
         if (!XrayController.start(ported(configJson, socksPort))) {
             VpnManager.onError(coreStartError())
             stopEverything()
             return
         }
         onXrayStarted()
-        VpnManager.activeSocksPort = socksPort
+        VpnManager.activeSocksPort = aetherPort
         finishConnected()
     }
 
@@ -794,6 +796,7 @@ class ZedVpnService : VpnService() {
         LogBus.append("I/ZX: core = Aether (${profile.protocol.uppercase()}, h2=${profile.http2}, noize=${profile.noize}); Xray only serves as the local routing front, all traffic leaves through Aether")
         VpnManager.setActiveKind(kind)
         advance(VpnNotifications.Stage.Engine)
+        val aetherPort = LocalPorts.AETHER2_SOCKS
         scope.launch(Dispatchers.IO) {
             var lastDetail = ""
             try {
@@ -960,6 +963,7 @@ class ZedVpnService : VpnService() {
         }
         VpnManager.setActiveKind(kind)
         advance(VpnNotifications.Stage.Engine)
+        val aetherPort = LocalPorts.AETHER2_SOCKS
         scope.launch(Dispatchers.IO) {
             var routeReady = false
             var lastDetail = ""
@@ -1139,8 +1143,8 @@ class ZedVpnService : VpnService() {
                     "Aether Smart 2 could not establish a native Aether route" +
                         lastDetail.takeIf { it.isNotBlank() }?.let { ": $it" }.orEmpty()
                 }
-                if (!bridge(descriptor, socksPort, tunMtu, pipeline = true, verifyTraffic = true)) return@launch
-                VpnManager.activeSocksPort = socksPort
+                bridgeEngine(descriptor, aetherPort, tunMtu, verifyTraffic = true) return@launch
+                VpnManager.activeSocksPort = aetherPort
                 LogBus.append("I/Aether Smart 2: native Aether primary engine and Xray DNS/routing front are ready")
                 finishConnected()
             } catch (e: Exception) {
@@ -1162,7 +1166,7 @@ class ZedVpnService : VpnService() {
         onXrayStarted()
 
         if (!bridge(descriptor, socksPort, tunMtu, pipeline = true)) return
-        VpnManager.activeSocksPort = socksPort
+        VpnManager.activeSocksPort = aetherPort
         finishConnected()
     }
 
@@ -1287,6 +1291,7 @@ class ZedVpnService : VpnService() {
             if (!bridge(descriptor, port, tunMtu, pipeline = true, verifyTraffic = verifyTraffic)) return
         } else {
             advance(VpnNotifications.Stage.Engine)
+        val aetherPort = LocalPorts.AETHER2_SOCKS
         }
         if (unreachable != null && !TunnelReadiness.verify(port)) {
             VpnManager.onError(getString(unreachable))
@@ -1304,6 +1309,7 @@ class ZedVpnService : VpnService() {
         verifyTraffic: Boolean = false,
     ): Boolean {
         advance(VpnNotifications.Stage.Engine)
+        val aetherPort = LocalPorts.AETHER2_SOCKS
 
         val startHev = {
             HevTunCore.start(
@@ -1671,7 +1677,7 @@ class ZedVpnService : VpnService() {
                 delay(waited)
                 val running = when (kind) {
                     VpnManager.KIND_AETHER -> aetherEngine?.isAlive() == true && FrontCore.isRunning
-                    VpnManager.KIND_AETHER2 -> aetherEngine?.isAlive() == true && XrayController.isRunning
+                    VpnManager.KIND_AETHER2 -> aetherEngine?.isAlive() == true && FrontCore.isRunning
                     VpnManager.KIND_PSIPHON -> psiphon?.isRunning == true
                     VpnManager.KIND_DNS_TUNNEL -> dnsTunnel?.isRunning == true
                     VpnManager.KIND_MASTERDNS -> masterDns?.isRunning == true
@@ -1698,7 +1704,7 @@ class ZedVpnService : VpnService() {
                 }
 
                 val (down, up) = if (FrontCore.isRunning) FrontCore.readTrafficDelta() else when (kind) {
-                    VpnManager.KIND_XRAY, VpnManager.KIND_SNISPOOF, VpnManager.KIND_AETHER2 -> XrayController.readTrafficDelta()
+                    VpnManager.KIND_XRAY, VpnManager.KIND_SNISPOOF -> XrayController.readTrafficDelta()
 
                     VpnManager.KIND_PSIPHON -> uidTrafficDelta()
                     VpnManager.KIND_OPENCONNECT -> { openConnect?.pokeStats(); openConnect?.trafficDelta() ?: (0L to 0L) }
