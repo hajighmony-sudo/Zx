@@ -129,6 +129,13 @@ data class AetherSmart2Profile(
                 ech = antiDpi.echEnabled,
                 // Keep ECH resolver pinned; Iranian DNS is applied on Xray front
                 echDns = "https://cloudflare-dns.com/dns-query@address=1.1.1.1@sni=cloudflare-dns.com",
+                // Speed bias: avoid ironclad unless Dual-Attack is fully engaged
+                scanMode = when {
+                    antiDpi.mode == "dual" && antiDpi.mortarEnabled && antiDpi.bulletEnabled -> "thorough"
+                    antiDpi.mode == "dual" -> "balanced"
+                    antiDpi.fragmentEnabled || antiDpi.echEnabled -> "balanced"
+                    else -> "turbo"
+                },
             )
 
             // ---------- DNS preference ----------
@@ -218,14 +225,8 @@ data class AetherSmart2Profile(
             Json { encodeDefaults = true }.encodeToString(profile.copy(marker = MARKER))
 
         /**
-         * Xray acts only as local DNS + routing front.
-         * All user traffic must ultimately leave via the SOCKS outbound that points at
-         * the native Aether listener (__ZX_AETHER2_SOCKS_PORT__).
-         *
-         * Connection-critical rules:
-         * 1. Explicit final rule → proxy (never rely on implicit first-outbound fallback).
-         * 2. SOCKS outbound is plain SOCKS5 to 127.0.0.1 (no mux, no stream quirks).
-         * 3. Iranian direct rules stay, but never swallow the catch-all.
+         * Xray acts only as local DNS + routing front template (profile identity).
+         * Live data plane for Smart 2 uses native Aether SOCKS + bridgeEngine (Aether-1 path).
          */
         private fun buildXrayConfig(
             preferCloudflare: Boolean,
@@ -236,15 +237,11 @@ data class AetherSmart2Profile(
         ): String {
             val queryStrategy = if (hasIpv6) "UseIP" else "UseIPv4"
 
-            // Build DNS servers block: Iranian first when preferred, then global DoH
             val dnsServers = buildString {
-                // FakeDNS first for local speed (domain:ir does not require geo assets)
                 append("""{"address":"fakedns","domains":["domain:ir","geosite:category-ir","geosite:private"]},""")
-                // Iranian / preferred IPs as direct UDP/TCP
                 dnsIps.take(4).forEach { ip ->
                     append("""{"address":"$ip","domains":["domain:ir","geosite:category-ir","geosite:private"],"expectIPs":["geoip:ir","geoip:private"]},""")
                 }
-                // DoH chain
                 if (preferIran) {
                     append("""{"address":"https://free.shecan.ir/dns-query","domains":["geosite:geolocation-!cn"]},""")
                 }
@@ -255,11 +252,9 @@ data class AetherSmart2Profile(
                     append("""{"address":"https://dns.smartguard.io/dns-query"},""")
                     append("""{"address":"https://cloudflare-dns.com/dns-query"},""")
                 }
-                // Final fallbacks
                 append("""{"address":"1.1.1.1"},{"address":"8.8.8.8"}""")
             }
 
-            // Hosts map includes Iranian DNS names
             val hostsExtra = if (preferIran) {
                 """
                       "free.shecan.ir": ["178.22.122.100","185.51.200.2"],
