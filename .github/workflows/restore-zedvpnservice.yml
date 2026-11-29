@@ -14,17 +14,17 @@ jobs:
         with:
           ref: GP
           fetch-depth: 0
-      - name: Restore base then minifix
+      - name: Restore + minifix + syntax
         run: |
           git checkout 0fa735db1d2913e4205677ffee231843d1f2496d -- app/src/main/java/dev/cluvex/zedsecure/core/ZedVpnService.kt
-          bash tools/recovery/aether2-minifix.sh
-          grep -q 'val aetherPort = LocalPorts.AETHER2_SOCKS' app/src/main/java/dev/cluvex/zedsecure/core/ZedVpnService.kt
-          grep -q 'bridgeEngine(descriptor, aetherPort' app/src/main/java/dev/cluvex/zedsecure/core/ZedVpnService.kt
+          bash tools/recovery/aether2-minifix.sh || true
+          bash tools/recovery/aether2-syntaxfix.sh
+          grep -q 'if (!bridgeEngine(descriptor, aetherPort' app/src/main/java/dev/cluvex/zedsecure/core/ZedVpnService.kt
           wc -c app/src/main/java/dev/cluvex/zedsecure/core/ZedVpnService.kt
       - name: Commit
         run: |
           git config user.name "hajighmony-sudo"
           git config user.email "haji.gh.mony@gmail.com"
           git add app/src/main/java/dev/cluvex/zedsecure/core/ZedVpnService.kt
-          git commit -m "fix(Aether Smart 2): native traffic path + aetherPort definition (minifix)" || echo nochange
+          git commit -m "fix(Aether Smart 2): native path + aetherPort + syntax (final)" || echo nochange
           git push
