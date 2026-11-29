@@ -60,7 +60,16 @@ jobs:
           }
 
           def installCentralMirror = { repositories ->
-              repositories.all { repository -> replaceRetiredComposeRepo(repository) }
+              repositories.all { repository ->
+                  replaceRetiredComposeRepo(repository)
+                  // The Gradle Plugin Portal redirects Kotlin artifacts to Maven Central.
+                  // Exclude those artifacts here so the Google-hosted Central mirror
+                  // resolves them instead of hitting Central's rate-limited endpoint.
+                  if (repository instanceof MavenArtifactRepository &&
+                      repository.url.toString().contains("plugins.gradle.org/m2")) {
+                      repository.content { excludeGroup("org.jetbrains.kotlin") }
+                  }
+              }
 
               def centralRepositories = repositories.findAll { repository ->
                   repository instanceof MavenArtifactRepository &&
@@ -74,7 +83,7 @@ jobs:
                   name = "GoogleCloudMavenCentralMirror"
                   url = uri("https://maven-central.storage-download.googleapis.com/maven2/")
               }
-              repositories.mavenCentral()
+              // Do not re-add repo.maven.apache.org: the mirror above is the Central fallback.
           }
 
           gradle.settingsEvaluated { settings ->
