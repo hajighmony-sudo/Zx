@@ -14,16 +14,17 @@ jobs:
         with:
           ref: GP
           fetch-depth: 0
-      - name: Restore known-good ZedVpnService (native Aether + bridgeEngine)
+      - name: Restore base then minifix
         run: |
           git checkout 0fa735db1d2913e4205677ffee231843d1f2496d -- app/src/main/java/dev/cluvex/zedsecure/core/ZedVpnService.kt
-          grep -q 'bridgeEngine(descriptor, readyPort' app/src/main/java/dev/cluvex/zedsecure/core/ZedVpnService.kt
-          grep -q 'aetherPort' app/src/main/java/dev/cluvex/zedsecure/core/ZedVpnService.kt
+          bash tools/recovery/aether2-minifix.sh
+          grep -q 'val aetherPort = LocalPorts.AETHER2_SOCKS' app/src/main/java/dev/cluvex/zedsecure/core/ZedVpnService.kt
+          grep -q 'bridgeEngine(descriptor, aetherPort' app/src/main/java/dev/cluvex/zedsecure/core/ZedVpnService.kt
           wc -c app/src/main/java/dev/cluvex/zedsecure/core/ZedVpnService.kt
       - name: Commit
         run: |
           git config user.name "hajighmony-sudo"
           git config user.email "haji.gh.mony@gmail.com"
           git add app/src/main/java/dev/cluvex/zedsecure/core/ZedVpnService.kt
-          git commit -m "fix(Aether Smart 2): restore known-good service with native traffic path (0fa735db)" || echo nochange
+          git commit -m "fix(Aether Smart 2): native traffic path + aetherPort definition (minifix)" || echo nochange
           git push
