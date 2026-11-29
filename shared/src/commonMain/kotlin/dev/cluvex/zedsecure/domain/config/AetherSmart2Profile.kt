@@ -217,6 +217,16 @@ data class AetherSmart2Profile(
         fun encode(profile: AetherSmart2Profile): String =
             Json { encodeDefaults = true }.encodeToString(profile.copy(marker = MARKER))
 
+        /**
+         * Xray acts only as local DNS + routing front.
+         * All user traffic must ultimately leave via the SOCKS outbound that points at
+         * the native Aether listener (__ZX_AETHER2_SOCKS_PORT__).
+         *
+         * Connection-critical rules:
+         * 1. Explicit final rule → proxy (never rely on implicit first-outbound fallback).
+         * 2. SOCKS outbound is plain SOCKS5 to 127.0.0.1 (no mux, no stream quirks).
+         * 3. Iranian direct rules stay, but never swallow the catch-all.
+         */
         private fun buildXrayConfig(
             preferCloudflare: Boolean,
             hasIpv6: Boolean,
@@ -228,8 +238,8 @@ data class AetherSmart2Profile(
 
             // Build DNS servers block: Iranian first when preferred, then global DoH
             val dnsServers = buildString {
-                // FakeDNS first for local speed
-                append("""{"address":"fakedns","domains":["geosite:cn","geosite:geolocation-cn","domain:ir","geosite:category-ir"]},""")
+                // FakeDNS first for local speed (domain:ir does not require geo assets)
+                append("""{"address":"fakedns","domains":["domain:ir","geosite:category-ir","geosite:private"]},""")
                 // Iranian / preferred IPs as direct UDP/TCP
                 dnsIps.take(4).forEach { ip ->
                     append("""{"address":"$ip","domains":["domain:ir","geosite:category-ir","geosite:private"],"expectIPs":["geoip:ir","geoip:private"]},""")
@@ -315,41 +325,45 @@ data class AetherSmart2Profile(
                   ],
                   "outbounds": [
                     {
-                      "mux": { "concurrency": -1, "enabled": false },
                       "protocol": "socks",
                       "settings": {
                         "servers": [
-                          { "address": "127.0.0.1", "port": __ZX_AETHER2_SOCKS_PORT__ }
+                          {
+                            "address": "127.0.0.1",
+                            "port": __ZX_AETHER2_SOCKS_PORT__,
+                            "users": []
+                          }
                         ]
                       },
-                      "streamSettings": { "network": "tcp" },
                       "tag": "proxy"
                     },
-                    { "protocol": "freedom", "settings": {}, "tag": "direct" },
+                    { "protocol": "freedom", "settings": { "domainStrategy": "AsIs" }, "tag": "direct" },
                     { "protocol": "blackhole", "settings": {}, "tag": "block" },
                     { "protocol": "dns", "settings": { "userLevel": 12 }, "tag": "dns-out" },
                     { "protocol": "freedom", "settings": {}, "tag": "exit-node" }
                   ],
                   "policy": {
                     "levels": {
-                      "0": { "downlinkOnly": 0, "uplinkOnly": 0 },
+                      "0": { "downlinkOnly": 0, "uplinkOnly": 0, "connIdle": 300 },
                       "12": { "connIdle": 12, "downlinkOnly": 0, "uplinkOnly": 0 }
                     }
                   },
                   "remarks": "Aether-Smart-2-${antiDpi.mode}",
                   "routing": {
                     "domainStrategy": "AsIs",
+                    "domainMatcher": "hybrid",
                     "rules": [
-                      { "inboundTag": ["secondary-socks"], "outboundTag": "exit-node", "type": "field" },
-                      { "inboundTag": ["socks"], "port": "53", "outboundTag": "dns-out", "type": "field" },
-                      { "inboundTag": ["dns-module"], "outboundTag": "proxy", "type": "field" },
-                      { "protocol": ["bittorrent"], "outboundTag": "direct", "type": "field" },
-                      { "network": "udp", "port": "443", "outboundTag": "block", "type": "field" },
-                      { "domain": ["geosite:category-ads-all"], "outboundTag": "block", "type": "field" },
-                      { "ip": ["geoip:private"], "outboundTag": "direct", "type": "field" },
-                      { "domain": ["geosite:private"], "outboundTag": "direct", "type": "field" },
-                      { "domain": ["domain:ir", "geosite:category-ir"], "outboundTag": "direct", "type": "field" },
-                      { "ip": ["geoip:ir"], "outboundTag": "direct", "type": "field" }
+                      { "type": "field", "inboundTag": ["secondary-socks"], "outboundTag": "exit-node" },
+                      { "type": "field", "inboundTag": ["socks"], "port": "53", "outboundTag": "dns-out" },
+                      { "type": "field", "inboundTag": ["dns-module"], "outboundTag": "proxy" },
+                      { "type": "field", "protocol": ["bittorrent"], "outboundTag": "direct" },
+                      { "type": "field", "network": "udp", "port": "443", "outboundTag": "block" },
+                      { "type": "field", "domain": ["geosite:category-ads-all"], "outboundTag": "block" },
+                      { "type": "field", "ip": ["geoip:private"], "outboundTag": "direct" },
+                      { "type": "field", "domain": ["geosite:private"], "outboundTag": "direct" },
+                      { "type": "field", "domain": ["domain:ir", "geosite:category-ir"], "outboundTag": "direct" },
+                      { "type": "field", "ip": ["geoip:ir"], "outboundTag": "direct" },
+                      { "type": "field", "port": "0-65535", "outboundTag": "proxy" }
                     ]
                   }
                 }
