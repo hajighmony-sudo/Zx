@@ -5,19 +5,21 @@
 All work is **isolated to Aether Smart 2**.  
 No changes to Ghost, Aether Smart 1, Xray manual profiles, sing-box, Psiphon, Tor, OpenConnect, or other engines.
 
-## Status: Complete
+## Status: **COMPLETE**
 
 | Layer | Status |
 |-------|--------|
-| Traffic path (native Aether SOCKS + bridgeEngine) | Fixed |
-| Xray as helper only (DNS/routing template) | Yes |
-| Protocol choice (only manual field) + AUTOMATIC | Yes |
-| Live probe (edge/API/UDP/TCP/TLS/DNS/OONI) | Yes |
-| Iranian DNS + SNI assets (expanded) | Yes |
-| Anti-DPI 11 methods + Dual-Attack (Bullet+Mortar) | Yes |
-| Hostility score 0–100 + scanBias | Yes |
-| UI dialog (score, Dual-Attack, techniques) | Yes |
-| Scan parser + delay tester | Yes |
+| Traffic path (native Aether SOCKS + bridgeEngine / FrontCore) | ✅ Fixed |
+| Xray as helper only (DNS/routing template) | ✅ |
+| Protocol choice (only manual field) + AUTOMATIC | ✅ |
+| Live probe (edge/API/UDP/TCP/TLS/DNS/OONI) | ✅ |
+| Iranian DNS + SNI assets (expanded + DoH + priority) | ✅ |
+| Anti-DPI 11 methods + Dual-Attack (Bullet+Mortar) | ✅ |
+| Hostility score 0–100 + scanBias (turbo/balanced/thorough) | ✅ |
+| UI dialog (score, Dual-Attack, techniques, Persian labels) | ✅ |
+| Scan parser + delay tester | ✅ |
+| StartPlanner → KIND_AETHER2 | ✅ |
+| Unit tests (round-trip, command args, Xray template) | ✅ |
 
 ## Files (Smart 2 only)
 
@@ -27,11 +29,12 @@ No changes to Ghost, Aether Smart 1, Xray manual profiles, sing-box, Psiphon, To
 | `domain/config/IranianAssets.kt` | Iranian + global DNS/DoH/SNI, priority tiers |
 | `domain/config/AetherSmart2Profile.kt` | Builder: probe → protocol/noize/fragment/ECH/scan/Xray template |
 | `domain/config/AetherSmartProbe.kt` | Live network evidence |
-| `domain/config/AetherSmartConfig.kt` | Shared evidence→profile helper (used by Smart 2 build) |
-| `ui/servers/AetherSmart2Dialog.kt` | Only manual control = protocol; shows Supreme summary |
+| `domain/config/AetherSmartConfig.kt` | Shared evidence→profile helper |
+| `ui/servers/AetherSmart2Dialog.kt` | Only manual control = protocol; Supreme summary |
 | `app/.../AetherSmart2ScanParser.kt` | Native endpoint selection parse |
 | `app/.../AetherSmart2DelayTester.kt` | End-to-end RTT via SOCKS |
 | `app/.../ZedVpnService.kt` `startAether2` | Native traffic path (same family as Aether 1) |
+| `app/.../StartPlanner.kt` | Routes Smart 2 profiles to KIND_AETHER2 |
 
 ## Design rules
 
@@ -74,14 +77,23 @@ Clean network → turbo + light stack.
 | Mild pressure | Bullet | turbo/balanced | medium |
 | Hard / IR-style filter | Dual-Attack | thorough | maximum |
 
-## Non-goals (untouched)
+## How to verify
+
+1. Build GP APK.
+2. Create **Aether · Smart 2 · Supreme** from servers UI.
+3. Confirm only protocol chips are manual; rest auto from scan.
+4. Connect → traffic must flow (native path).
+5. Log lines should show hostility, Dual-Attack/Bullet, and `native Aether primary engine ready`.
+
+## Explicitly out of scope (untouched)
 
 - Ghost MOD / GhostDpiDetector / GhostLayerProfiles  
 - Aether Smart (v1) path  
 - Core Xray / sing-box / Psiphon / Tor / OpenConnect engines  
 - Desktop / iOS specific code beyond shared domain models  
 - Manual Aether profile editor  
+- Unrelated UI modules  
 
 ---
 
-Branch: `GP` · Ready for rebuild and end-to-end test.
+Branch: `GP` · **Smart 2 subsystem closed and ready for production test.**
