@@ -697,7 +697,6 @@ class ZedVpnService : VpnService() {
     private fun startSingBox(configJson: String, appSettings: AppSettings) {
         VpnManager.setActiveKind(kind)
         advance(VpnNotifications.Stage.Engine)
-        val aetherPort = LocalPorts.AETHER2_SOCKS
         val engine = SingBoxEngine(
             service = this,
             session = remark,
@@ -762,14 +761,13 @@ class ZedVpnService : VpnService() {
         killSwitchEnabled = false
         VpnManager.setActiveKind(kind)
         advance(VpnNotifications.Stage.Engine)
-        val aetherPort = LocalPorts.AETHER2_SOCKS
         if (!XrayController.start(ported(configJson, socksPort))) {
             VpnManager.onError(coreStartError())
             stopEverything()
             return
         }
         onXrayStarted()
-        VpnManager.activeSocksPort = aetherPort
+        VpnManager.activeSocksPort = socksPort
         finishConnected()
     }
 
@@ -1143,10 +1141,11 @@ class ZedVpnService : VpnService() {
                     "Aether Smart 2 could not establish a native Aether route" +
                         lastDetail.takeIf { it.isNotBlank() }?.let { ": $it" }.orEmpty()
                 }
-                if (!bridgeEngine(descriptor, aetherPort, tunMtu, verifyTraffic = true)) return@launch
-                VpnManager.activeSocksPort = aetherPort
+                // bridgeEngine owns the FrontCore listener, TUN bridge and connected state.
+                // Do not treat its Unit return value as Boolean or overwrite its app-facing port.
+                bridgeEngine(descriptor, aetherPort, tunMtu, verifyTraffic = true)
+                if (!connected) return@launch
                 LogBus.append("I/Aether Smart 2: native Aether primary engine and Xray DNS/routing front are ready")
-                finishConnected()
             } catch (e: Exception) {
                 if (userStop) return@launch
                 Log.e(TAG, "Aether Smart 2 startup failed", e)
@@ -1166,7 +1165,7 @@ class ZedVpnService : VpnService() {
         onXrayStarted()
 
         if (!bridge(descriptor, socksPort, tunMtu, pipeline = true)) return
-        VpnManager.activeSocksPort = aetherPort
+        VpnManager.activeSocksPort = socksPort
         finishConnected()
     }
 
