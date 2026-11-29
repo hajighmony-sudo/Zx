@@ -1,30 +1,27 @@
-name: restore-zedvpnservice
+name: recovery-guard
 on:
   workflow_dispatch:
   push:
     paths:
       - 'tools/recovery/**'
 jobs:
-  restore:
+  guard:
     runs-on: ubuntu-latest
     permissions:
-      contents: write
+      contents: read
     steps:
       - uses: actions/checkout@v4
         with:
           ref: GP
-          fetch-depth: 0
-      - name: Restore + minifix + syntax
+          fetch-depth: 1
+      - name: Reject destructive recovery scripts
+        shell: bash
         run: |
-          git checkout 0fa735db1d2913e4205677ffee231843d1f2496d -- app/src/main/java/dev/cluvex/zedsecure/core/ZedVpnService.kt
-          bash tools/recovery/aether2-minifix.sh || true
-          bash tools/recovery/aether2-syntaxfix.sh
-          grep -q 'if (!bridgeEngine(descriptor, aetherPort' app/src/main/java/dev/cluvex/zedsecure/core/ZedVpnService.kt
-          wc -c app/src/main/java/dev/cluvex/zedsecure/core/ZedVpnService.kt
-      - name: Commit
-        run: |
-          git config user.name "hajighmony-sudo"
-          git config user.email "haji.gh.mony@gmail.com"
-          git add app/src/main/java/dev/cluvex/zedsecure/core/ZedVpnService.kt
-          git commit -m "fix(Aether Smart 2): native path + aetherPort + syntax (final)" || echo nochange
-          git push
+          set -euo pipefail
+          if grep -nE 'git[[:space:]]+checkout.*ZedVpnService|sed[[:space:]]+-i|git[[:space:]]+(add|commit|push)' tools/recovery/*.sh; then
+            echo "Unsafe source-rewriting command found in recovery scripts." >&2
+            exit 1
+          fi
+          echo "Recovery scripts are non-destructive."
+      - name: Confirm VPN service source is present
+        run: test -s app/src/main/java/dev/cluvex/zedsecure/core/ZedVpnService.kt
