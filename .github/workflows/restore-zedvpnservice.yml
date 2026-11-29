@@ -1,0 +1,40 @@
+name: restore-zedvpnservice
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - 'tools/restore/ZedVpnService.kt.b64.gz.b64'
+      - '.github/workflows/restore-zedvpnservice.yml'
+permissions:
+  contents: write
+jobs:
+  restore:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: GP
+      - name: Decode and restore ZedVpnService.kt
+        run: |
+          python3 - <<'EOF'
+          import base64, gzip, pathlib
+          b64 = pathlib.Path("tools/restore/ZedVpnService.kt.b64.gz.b64").read_text().strip()
+          data = gzip.decompress(base64.b64decode(b64))
+          path = pathlib.Path("app/src/main/java/dev/cluvex/zedsecure/core/ZedVpnService.kt")
+          path.parent.mkdir(parents=True, exist_ok=True)
+          path.write_bytes(data)
+          print("restored", path, "bytes", len(data))
+          assert b"class ZedVpnService" in data
+          assert b"bridgeEngine(descriptor, readyPort" in data
+          EOF
+      - name: Commit restore
+        run: |
+          git config user.name "hajighmony-sudo"
+          git config user.email "haji.gh.mony@gmail.com"
+          git add app/src/main/java/dev/cluvex/zedsecure/core/ZedVpnService.kt
+          if git diff --staged --quiet; then
+            echo "No changes"
+          else
+            git commit -m "fix: restore full ZedVpnService + Aether2 native traffic path"
+            git push origin GP
+          fi
