@@ -26,14 +26,28 @@ class AetherProfileTest {
 
     @Test
     fun attemptsKeepUserSelectionFirstAndRemoveDuplicates() {
-        val profile = AetherProfile(protocol = "masque", http2 = false)
+        val profile = AetherProfile(protocol = "masque", http2 = false, smartFailover = true)
 
         val attempts = profile.attempts()
 
         assertEquals(profile, attempts.first())
         assertEquals(attempts.size, attempts.distinct().size)
         assertTrue(attempts.any { it.protocol == "wg" })
+        assertTrue(attempts.any { it.protocol == "gool" && it.http2 })
+        assertTrue(attempts.any { it.protocol == "mim" && it.http2 })
         assertTrue(attempts.any { it.protocol == "masque" && it.http2 && it.fragment })
+    }
+
+    @Test
+    fun manualProfilesNeverSilentlySwitchTransport() {
+        val manual = AetherProfile(protocol = "masque", http2 = false, smartFailover = false)
+        assertEquals(listOf(manual), manual.attempts())
+    }
+
+    @Test
+    fun smartProfilesCanTryAllNativeTransportFamilies() {
+        val smart = AetherProfile(protocol = "masque", smartFailover = true)
+        assertTrue(smart.attempts().map { it.protocol }.containsAll(listOf("masque", "wg", "gool", "mim")))
     }
 
     @Test
@@ -44,6 +58,8 @@ class AetherProfileTest {
         assertTrue(args.containsAll(listOf("--stats", "--stats-secs", "15")))
         assertTrue(args.contains("--quick-reconnect"))
         assertTrue(args.containsAll(listOf("--config", "/data/user/0/app/files/aether/aether.toml")))
+        assertTrue(args.containsAll(listOf("--wg-config", "/data/user/0/app/files/aether/aether-wg.toml")))
+        assertTrue(args.containsAll(listOf("--masque-config", "/data/user/0/app/files/aether/aether-masque.toml")))
         assertFalse(args.contains("--fragment"))
     }
 
@@ -68,7 +84,7 @@ class AetherProfileTest {
         val command = profile.commandPreview()
 
         assertTrue(command.contains("--protocol masque"))
-        assertTrue(command.contains("--scan thorough"))
+        assertTrue(command.contains("--scan ironclad"))
         assertTrue(command.contains("--ip both"))
         assertTrue(command.contains("--noize gfw"))
         assertTrue(command.contains("--h2"))
@@ -76,6 +92,8 @@ class AetherProfileTest {
         assertTrue(command.contains("--api-address 162.159.137.105"))
         assertTrue(command.contains("127.0.0.1:<SOCKS_PORT>"))
         assertTrue(command.contains("<AETHER_HOME>/aether.toml"))
+        assertTrue(command.contains("--wg-config <AETHER_HOME>/aether-wg.toml"))
+        assertTrue(command.contains("--masque-config <AETHER_HOME>/aether-masque.toml"))
         assertTrue(profile.smartFailover)
     }
 
@@ -99,6 +117,47 @@ class AetherProfileTest {
         assertTrue(preview.contains("--stats --stats-secs 15"))
         assertTrue(preview.contains("--config <AETHER_HOME>/aether.toml"))
         assertTrue(args.containsAll(listOf("--h2", "--fragment", "--api-address", "162.159.137.105")))
+    }
+
+    @Test
+    fun echAndFragmentOptionsArePassedToNativeEngine() {
+        val profile = AetherProfile(
+            http2 = true,
+            fragment = true,
+            fragmentSize = "16-8",
+            fragmentDelay = "10-2",
+            ech = true,
+            echDns = "https://cloudflare-dns.com/dns-query@address=1.1.1.1@sni=cloudflare-dns.com",
+        )
+        val args = profile.toArgs(10991, "/tmp/aether")
+        assertTrue(args.containsAll(listOf("--ech", "auto")))
+        assertTrue(args.containsAll(listOf("--ech-dns", profile.echDns)))
+        assertTrue(args.containsAll(listOf("--ech-domain", "cloudflare-ech.com")))
+        assertTrue(args.containsAll(listOf("--fragment-size", "8-16")))
+        assertTrue(args.containsAll(listOf("--fragment-delay", "2-10")))
+    }
+
+    @Test
+    fun smartEnablesEchOnlyWhenTlsSniProbeFails() {
+        val profile = AetherSmartConfig.build(
+            AetherSmartInput(
+                network = dev.cluvex.zedsecure.platform.NetworkKind.Wifi,
+                tcp443Reachable = true,
+                tlsSniReachable = false,
+                edgeReachable = true,
+                apiReachable = true,
+            ),
+        )
+        assertTrue(profile.ech)
+        assertTrue(profile.commandPreview().contains("--ech auto"))
+    }
+
+    @Test
+    fun invalidFragmentRangesAndEchResolversAreRejected() {
+        assertTrue(runCatching { AetherProfile(fragment = true, fragmentSize = "0-5000").toArgs(10991, "/tmp/aether") }.isFailure)
+        assertTrue(runCatching { AetherProfile(fragment = true, fragmentDelay = "1001").toArgs(10991, "/tmp/aether") }.isFailure)
+        assertTrue(runCatching { AetherProfile(ech = true, echDns = "file:///etc/passwd").toArgs(10991, "/tmp/aether") }.isFailure)
+        assertTrue(runCatching { AetherProfile(ech = true, echDomain = "-invalid.example").toArgs(10991, "/tmp/aether") }.isFailure)
     }
 
     @Test
@@ -175,7 +234,7 @@ class AetherProfileTest {
             ),
         )
 
-        assertEquals("balanced", profile.noize)
+        assertEquals("light", profile.noize)
         assertFalse(profile.http2)
     }
 
@@ -235,7 +294,7 @@ class AetherProfileTest {
         assertTrue(profile.http2)
         assertTrue(profile.fragment)
         assertEquals("gfw", profile.noize)
-        assertEquals("thorough", profile.scanMode)
+        assertEquals("ironclad", profile.scanMode)
     }
 
 
@@ -293,7 +352,7 @@ class AetherProfileTest {
 
         assertTrue(profile.http2)
         assertEquals("gfw", profile.noize)
-        assertEquals("thorough", profile.scanMode)
+        assertEquals("ironclad", profile.scanMode)
     }
 
 
@@ -316,7 +375,7 @@ class AetherProfileTest {
         assertTrue(profile.http2)
         assertTrue(profile.fragment)
         assertEquals("gfw", profile.noize)
-        assertEquals("thorough", profile.scanMode)
+        assertEquals("ironclad", profile.scanMode)
     }
 
     @Test
@@ -334,4 +393,81 @@ class AetherProfileTest {
         assertEquals("162.159.137.105", profile.apiAddress)
         assertTrue(profile.http2)
     }
+
+    @Test
+    fun smartUsesApiLatencyAsADegradationSignalEvenWhenReachable() {
+        val profile = AetherSmartConfig.build(
+            AetherSmartInput(
+                network = dev.cluvex.zedsecure.platform.NetworkKind.Wifi,
+                edgeReachable = true,
+                edgeMs = 85,
+                apiReachable = true,
+                apiMs = 1_250,
+                edgeLossPercent = 0,
+                apiLossPercent = 0,
+                udpReachable = true,
+                tcp443Reachable = true,
+                tlsSniReachable = true,
+                dnsSystemMatchesDoh = true,
+            ),
+        )
+
+        assertEquals("162.159.137.105", profile.apiAddress)
+        assertTrue(profile.http2)
+        assertEquals("firewall", profile.noize)
+        assertEquals("thorough", profile.scanMode)
+    }
+
+    @Test
+    fun stabilityGoalPrefersPredictableTransportWithoutUnneededFragmentation() {
+        val profile = AetherSmartConfig.build(
+            AetherSmartInput(
+                network = dev.cluvex.zedsecure.platform.NetworkKind.Wifi,
+                edgeReachable = true,
+                edgeMs = 90,
+                apiReachable = true,
+                apiMs = 110,
+                edgeLossPercent = 0,
+                apiLossPercent = 0,
+                udpReachable = true,
+                tcp443Reachable = true,
+                tlsSniReachable = true,
+                dnsSystemMatchesDoh = true,
+                goal = AetherSmartGoal.Stability,
+            ),
+        )
+
+        assertEquals("balanced", profile.scanMode)
+        assertEquals("balanced", profile.noize)
+        assertTrue(profile.http2)
+        assertFalse(profile.fragment)
+        assertEquals("", profile.apiAddress)
+    }
+    @Test
+    fun smartUsesApiJitterAsAStabilitySignalWithoutAssumingDpiInterference() {
+        val profile = AetherSmartConfig.build(
+            AetherSmartInput(
+                network = dev.cluvex.zedsecure.platform.NetworkKind.Wifi,
+                edgeReachable = true,
+                edgeMs = 80,
+                apiReachable = true,
+                apiMs = 120,
+                edgeJitterMs = 12,
+                apiJitterMs = 300,
+                edgeLossPercent = 0,
+                apiLossPercent = 0,
+                udpReachable = true,
+                tcp443Reachable = true,
+                tlsSniReachable = true,
+                dnsSystemMatchesDoh = true,
+            ),
+        )
+
+        assertEquals("thorough", profile.scanMode)
+        assertEquals("firewall", profile.noize)
+        assertTrue(profile.http2)
+        assertFalse(profile.fragment)
+        assertEquals("", profile.apiAddress)
+    }
+
 }

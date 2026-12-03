@@ -33,6 +33,9 @@ import dev.cluvex.zedsecure.shared.resources.*
 import dev.cluvex.zedsecure.core.VaultImportBus
 import dev.cluvex.zedsecure.crypto.ZsxExpiredException
 import dev.cluvex.zedsecure.crypto.ZsxLegacyException
+import dev.cluvex.zedsecure.crypto.ZsxWrongPasswordException
+import dev.cluvex.zedsecure.crypto.ZsxPasswordRequiredException
+import dev.cluvex.zedsecure.crypto.ZsxTamperException
 import dev.cluvex.zedsecure.ui.platform.LocalPlatform
 import dev.cluvex.zedsecure.data.config.ConfigRepository
 import dev.cluvex.zedsecure.ui.components.NoteText
@@ -52,25 +55,34 @@ fun VaultImportHost(repository: ConfigRepository, onImported: () -> Unit) {
             name = p.metadata.nameEn.ifBlank { p.metadata.nameFa },
             note = p.metadata.note,
             passwordProtected = p.metadata.passwordProtected,
+            configCount = p.metadata.configCount,
             onDismiss = { VaultImportBus.clear() },
             onUnlock = { password ->
                 scope.launch {
-                    kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) { repository.importLocked(p.bytes, password) }
-                        .onSuccess {
-                            platform.toast(importedMsg)
-                            VaultImportBus.clear()
-                            onImported()
-                        }
+                    kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
+                        repository.importLockedBundle(p.bytes, password)
+                    }.onSuccess { imported ->
+                        val countMessage = if (imported.size > 1) "$importedMsg (${imported.size})" else importedMsg
+                        platform.toast(countMessage)
+                        VaultImportBus.clear()
+                        onImported()
+                    }
                         .onFailure { e ->
 
-                            platform.toast(
-                                when (e) {
-                                    is ZsxLegacyException -> legacyMsg
-                                    is ZsxExpiredException -> expiredMsg
-                                    else -> wrongPwdMsg
-                                },
-                            )
-                            if (e is ZsxLegacyException || e is ZsxExpiredException) {
+                            val message = when (e) {
+                                is ZsxLegacyException -> legacyMsg
+                                is ZsxExpiredException -> expiredMsg
+                                is ZsxWrongPasswordException -> wrongPwdMsg
+                                is ZsxPasswordRequiredException -> "برای بازکردن این فایل باید رمز عبور را وارد کنید."
+                                is ZsxTamperException -> "فایل ZX خراب است یا محتوای آن تغییر کرده است."
+                                else -> e.message?.takeIf { it.isNotBlank() } ?: "واردکردن بسته ZX ناموفق بود."
+                            }
+                            platform.toast(message)
+                            if (
+                                e is ZsxLegacyException ||
+                                e is ZsxExpiredException ||
+                                e is ZsxTamperException
+                            ) {
                                 VaultImportBus.clear()
                             }
                         }
@@ -85,6 +97,7 @@ internal fun VaultUnlockDialog(
     name: String,
     note: String,
     passwordProtected: Boolean,
+    configCount: Int = 1,
     onDismiss: () -> Unit,
     onUnlock: (String?) -> Unit,
 ) {
@@ -97,6 +110,11 @@ internal fun VaultUnlockDialog(
         title = { Text(name.ifBlank { stringResource(Res.string.vault_unlock_title) }) },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                Text(
+                    if (configCount > 1) "تعداد کانفیگ‌ها: $configCount" else "یک کانفیگ قفل‌شده",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
                 if (note.isNotBlank()) {
                     NoteText(
                         text = note,

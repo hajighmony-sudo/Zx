@@ -1,0 +1,219 @@
+--- a/app/src/main/java/dev/cluvex/zedsecure/core/ZedVpnService.kt
++++ b/app/src/main/java/dev/cluvex/zedsecure/core/ZedVpnService.kt
+@@ -959,40 +959,19 @@
+             return
+         }
++        // Smart 2 keeps its own identity (protocol choice, Anti-DPI stack, Iranian assets).
++        // Data plane follows the proven Aether-1 path: native Aether SOCKS first, then
++        // FrontCore/bridgeEngine. The previous Xray-sandwich (10808 -> Aether) connected
++        // late and often carried zero app traffic.
+         VpnManager.setActiveKind(kind)
+         advance(VpnNotifications.Stage.Engine)
++        LogBus.append(
++            "I/Aether Smart 2: profile=${profile.profileName}; " +
++                "protocol=${profile.aetherProfile.protocol} h2=${profile.aetherProfile.http2} " +
++                "noize=${profile.aetherProfile.noize} scan=${profile.aetherProfile.scanMode} " +
++                "antiDpi=${profile.antiDpi.mode}",
++        )
+         scope.launch(Dispatchers.IO) {
+-            var routeReady = false
+             var lastDetail = ""
+             try {
+-                // Reserve the Xray upstream inbound first, then choose Aether's SOCKS
+-                // listener around it. The two listeners must never share a port: if the
+-                // preferred Aether port happened to be 10822, xrayConfig() rejected the
+-                // profile (and a busy upstream port could make Xray fail to start).
+-                // Keep all three loopback listeners disjoint:
+-                // Xray's app-facing SOCKS pair, Aether's SOCKS listener, and
+-                // Xray's secondary inbound used by the Aether Smart 2 pipeline.
+-                val xrayPorts = setOf(socksPort, socksPort + 1)
+-                val upstreamPort = LocalPortPicker.pick(
+-                    LocalPorts.AETHER2_UPSTREAM,
+-                    taken = xrayPorts,
+-                )
+-                val aetherPort = LocalPortPicker.pick(
+-                    LocalPorts.AETHER2_SOCKS,
+-                    taken = xrayPorts + upstreamPort,
+-                )
+-                val template = profile.xrayConfig(aetherPort, upstreamPort)
+-                val geoReady = runCatching {
+-                    dev.cluvex.zedsecure.data.assets.GeoAssetsRepository(this@ZedVpnService).allPresent()
+-                }.getOrDefault(false)
+-                val normalized = XrayJsonBuilder.normalizeRawJson(
+-                    template,
+-                    socksPort = LocalPorts.XRAY_SOCKS,
+-                    geoAssetsAvailable = geoReady,
+-                )
+-                if (!XrayController.start(ported(normalized, socksPort))) {
+-                    throw IllegalStateException(coreStartError())
+-                }
+-                onXrayStarted()
+-
+                 val workDir = java.io.File(filesDir, "aether-smart2").apply { mkdirs() }
+                 val psiphonBinary = java.io.File(applicationInfo.nativeLibraryDir, "libpsiphon-tunnel-core.so")
+                 if (profile.aetherProfile.smartFailover) {
+@@ -1002,14 +981,19 @@
+                         LogBus.append("I/Aether Smart 2: native WARP identities are ready")
+                     } else {
+-                        LogBus.append("W/Aether Smart 2: identity preflight did not complete; continuing with native connection attempts")
++                        LogBus.append("W/Aether Smart 2: identity preflight did not complete; continuing")
+                     }
+                 }
++
++                val taken = setOf(socksPort, socksPort + 1, LocalPorts.XRAY_SOCKS, LocalPorts.XRAY_HTTP)
++                val aetherPort = LocalPortPicker.pick(LocalPorts.AETHER2_SOCKS, taken = taken)
++
+                 val routes = if (profile.aetherProfile.smartFailover) listOf("warp", "psiphon", "tor") else listOf("warp")
+-                var ready = false
++                var readyPort = -1
+                 for (route in routes) {
+                     if (userStop) return@launch
+                     if (route == "psiphon" && (!psiphonBinary.isFile ||
+                             (!psiphonBinary.canExecute() && !psiphonBinary.setExecutable(true, false)) ||
+                             !psiphonBinary.canExecute())
+                     ) {
+                         lastDetail = "Aether Psiphon runtime is not packaged for this ABI"
+                         LogBus.append("W/Aether Smart 2: $lastDetail")
+                         continue
+                     }
+                     val variants = if (route == "warp") profile.aetherProfile.attempts() else listOf(profile.aetherProfile)
+                     for ((index, variant) in variants.withIndex()) {
+                         if (userStop) return@launch
+                         val engine = AetherEngineProcess(
+                             java.io.File(applicationInfo.nativeLibraryDir),
+                             workDir,
+                         )
+                         aetherEngine = engine
+                         val environment = when (route) {
+                             "psiphon" -> mapOf(
+                                 "AETHER_PSIPHON" to "only",
+                                 "AETHER_TOR" to "off",
+                                 "AETHER_PSIPHON_BIN" to psiphonBinary.absolutePath,
+                                 "AETHER_PSIPHON_DIR" to java.io.File(filesDir, "aether-smart2-psiphon").absolutePath,
+                                 "AETHER_PSIPHON_READY_SECS" to "120",
+                             )
+                             "tor" -> mapOf(
+                                 "AETHER_PSIPHON" to "off",
+                                 "AETHER_TOR" to "only",
+                                 "AETHER_TOR_DIR" to java.io.File(filesDir, "aether-smart2-tor").absolutePath,
+                             )
+                             else -> emptyMap()
+                         }
+                         val routeLabel = when (route) {
+                             "psiphon" -> "Psiphon-only fallback"
+                             "tor" -> "Tor-only fallback"
+                             else -> "Aether ${variant.protocol.uppercase()}"
+                         }
+                         LogBus.append(
+                             "I/Aether Smart 2: $routeLabel attempt ${index + 1}/${variants.size}; " +
+                                 "scan=${variant.scanMode}, noize=${variant.noize}, h2=${variant.http2}",
+                         )
+                         engine.start(variant.toArgs(aetherPort, workDir.absolutePath), environment)
+                         aetherWatch?.cancel()
+                         aetherWatch = scope.launch(Dispatchers.IO) {
+                             val exitCode = runCatching { engine.awaitExit() }.getOrNull()
+-                            if (!userStop && engine === aetherEngine && routeReady &&
++                            if (!userStop && engine === aetherEngine && readyPort > 0 &&
+                                 (connected || VpnManager.status.value.state.isTransitioning)
+                             ) {
+                                 onTunnelFailed("Aether Smart 2 stopped unexpectedly (exit ${exitCode ?: "unknown"})")
+                             }
+                         }
+ 
+                         val budget = when (route) {
+                             "psiphon" -> AETHER_PSIPHON_STARTUP_BUDGET_MS
+                             "tor" -> AETHER_TOR_STARTUP_BUDGET_MS
+                             else -> minOf(variant.startupBudgetMs(), AETHER_SMART2_STARTUP_BUDGET_MS)
+                         }
+-                        LogBus.append("I/Aether Smart 2: $routeLabel startup window ${budget / 1000}s")
++                        LogBus.append("I/Aether Smart 2: $routeLabel startup window ${budget / 1000}s on :$aetherPort")
+                         val attemptStartedAt = System.currentTimeMillis()
+                         val deadline = attemptStartedAt + budget
+-                        var attemptReady = false
++                        var ready = false
+                         while (System.currentTimeMillis() < deadline) {
+                             if (userStop) return@launch
+                             if (!engine.isAlive()) break
+                             if (route == "warp" && !engine.candidateSeen &&
+                                 System.currentTimeMillis() - attemptStartedAt > NO_CANDIDATE_GRACE_MS &&
+                                 index < variants.lastIndex
+                             ) {
+                                 LogBus.append(
+-                                    "W/Aether Smart 2: no gateway candidate after ${NO_CANDIDATE_GRACE_MS / 1000}s; next variant",
++                                    "W/Aether Smart 2: no gateway candidate after ${NO_CANDIDATE_GRACE_MS / 1000}s; next variant",
+                                 )
+                                 break
+                             }
+-                            // Verify through Xray front on socksPort
++                            // Verify DIRECTLY on native Aether SOCKS (same proven path as Aether 1).
+                             val ok = runCatching {
+                                 TunnelReadiness.verifyAny(
+-                                    socksPort,
++                                    aetherPort,
+                                     timeoutMs = if (engine.candidateSeen) 12_000 else 2_500,
+                                     hosts = listOf("cp.cloudflare.com", "www.cloudflare.com", "example.com"),
+                                     connectTimeoutMs = 1_200,
+                                 )
+                             }.getOrDefault(false)
+                             if (ok) {
+                                 engine.scanResult?.let { selected ->
+                                     val inner = selected.innerEndpoint?.let { " · inner $it" }.orEmpty()
+                                     LogBus.append(
+                                         "I/Aether Smart 2: scan selected ${selected.protocol} " +
+                                             "endpoint ${selected.endpoint}$inner",
+                                     )
+                                 }
+                                 val measuredRtt = runCatching {
+-                                    AetherSmart2DelayTester.measure(socksPort, timeoutMs = 6_000L)
++                                    AetherSmart2DelayTester.measure(aetherPort, timeoutMs = 6_000L)
+                                 }.getOrNull()
+                                 if (measuredRtt != null) {
+-                                    LogBus.append("I/Aether Smart 2: end-to-end tunnel RTT ${measuredRtt} ms")
++                                    LogBus.append("I/Aether Smart 2: native tunnel RTT ${measuredRtt} ms")
+                                 }
+-                                attemptReady = true
++                                ready = true
+                                 break
+                             }
+-                            kotlinx.coroutines.delay(500)
++                            kotlinx.coroutines.delay(400)
+                         }
+-                        if (attemptReady) {
+-                            routeReady = true
+-                            ready = true
++                        if (ready) {
++                            readyPort = aetherPort
+                             aetherRouteLabel = route
+-                            LogBus.append("I/Aether Smart 2: $routeLabel passed end-to-end Xray → Aether verification")
++                            LogBus.append("I/Aether Smart 2: $routeLabel passed native end-to-end verification")
+                             break
+                         }
+                         lastDetail = engine.lastLines()
+                         LogBus.append("W/Aether Smart 2: $routeLabel attempt failed; $lastDetail")
+                         aetherWatch?.cancel()
+                         engine.stop()
+                     }
+-                    if (ready) break
++                    if (readyPort > 0) break
+                 }
+-                check(ready) {
++                if (readyPort <= 0) {
++                    throw IllegalStateException(
+                         "Aether Smart 2 could not establish a native Aether route" +
+                             lastDetail.takeIf { it.isNotBlank() }?.let { ": $it" }.orEmpty(),
+-                }
+-                if (!bridge(descriptor, socksPort, tunMtu, pipeline = true, verifyTraffic = true)) return@launch
+-                VpnManager.activeSocksPort = socksPort
+-                LogBus.append("I/Aether Smart 2: native Aether primary engine and Xray DNS/routing front are ready")
+-                finishConnected()
++                    )
++                }
++                // Proven data path: FrontCore + TUN bridge onto native Aether SOCKS (same as Aether 1).
++                bridgeEngine(descriptor, readyPort, tunMtu, verifyTraffic = true)
++                LogBus.append(
++                    "I/Aether Smart 2: native engine ready on 127.0.0.1:$readyPort " +
++                        "(antiDpi=${profile.antiDpi.mode}, fingerprint=${profile.networkFingerprintSummary})",
++                )
+             } catch (e: Exception) {
+                 if (userStop) return@launch
+                 Log.e(TAG, "Aether Smart 2 startup failed", e)

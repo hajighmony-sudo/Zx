@@ -61,6 +61,7 @@ import dev.cluvex.zedsecure.ui.settings.SettingsScreen
 import dev.cluvex.zedsecure.ui.update.NudgeHost
 import dev.cluvex.zedsecure.ui.vault.VaultImportHost
 import dev.cluvex.zedsecure.ui.vault.VaultScreen
+import kotlinx.coroutines.launch
 
 @OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
@@ -103,6 +104,8 @@ fun MainScaffold(
     fun orderOf(destination: TopDestination): Int = tabs.indexOf(destination).takeIf { it >= 0 } ?: (tabs.size + destination.ordinal)
     val barStyle = if (bento) settings.bento.navStyle else settings.navBarStyle
     val dock = bento && barStyle == dev.cluvex.zedsecure.domain.model.NavBarStyle.Dock
+    val isZxUi = settings.appDesign == dev.cluvex.zedsecure.domain.model.AppDesign.Zx
+    var menuVisible by rememberSaveable { mutableStateOf(false) }
     var dockShown by rememberSaveable { mutableStateOf(true) }
     androidx.compose.runtime.LaunchedEffect(current) { dockShown = true }
     val autoHide = settings.bento.dockAutoHide
@@ -121,6 +124,7 @@ fun MainScaffold(
         }
     }
     val connectionVm: ConnectionViewModel = viewModel { ConnectionViewModel() }
+    val connectionUi by connectionVm.ui.collectAsStateWithLifecycle()
     val homeVm: dev.cluvex.zedsecure.ui.home.HomeViewModel = viewModel { dev.cluvex.zedsecure.ui.home.HomeViewModel() }
     val effectsSpec = MaterialTheme.motionScheme.defaultEffectsSpec<Float>()
 
@@ -207,14 +211,39 @@ fun MainScaffold(
     }
 
     Box(Modifier.fillMaxSize()) {
+    if (isZxUi) {
+        dev.cluvex.zedsecure.ui.navigation.ZxAmbientBackdrop(Modifier.fillMaxSize())
+    }
     Scaffold(
+        containerColor = if (isZxUi) androidx.compose.ui.graphics.Color.Transparent
+            else MaterialTheme.colorScheme.background,
+        topBar = {
+            if (isZxUi) {
+                dev.cluvex.zedsecure.ui.navigation.ZxTopBar(
+                    current = current,
+                    drawerOpen = menuVisible,
+                    connectionState = connectionUi.state,
+                    reduceMotion = settings.reduceMotion,
+                    onMenuClick = { menuVisible = true },
+                )
+            }
+        },
         bottomBar = {
-            if (!dock) {
+            if (isZxUi && !dock) {
+                // ZX floating glass bottom navigation (Apple HIG + liquid glass)
+                dev.cluvex.zedsecure.ui.navigation.ZxBottomBar(
+                    tabs = tabs,
+                    current = current,
+                    onSelect = { current = it },
+                    reduceMotion = settings.reduceMotion,
+                )
+            } else if (!dock) {
                 dev.cluvex.zedsecure.ui.navigation.ZedNavBar(
                     style = barStyle,
                     tabs = tabs,
                     current = current,
                     onSelect = { current = it },
+                    reduceMotion = settings.reduceMotion,
                 )
             }
         },
@@ -514,6 +543,17 @@ fun MainScaffold(
             onSelect = { current = it },
             visible = dockShown || !autoHide,
             modifier = Modifier.align(Alignment.BottomCenter),
+        )
+    }
+
+    if (isZxUi && menuVisible) {
+        dev.cluvex.zedsecure.ui.navigation.ZxNavigationMenuSheet(
+            current = current,
+            onSelect = { destination ->
+                current = destination
+                menuVisible = false
+            },
+            onDismiss = { menuVisible = false },
         )
     }
 

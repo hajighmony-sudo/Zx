@@ -1,6 +1,8 @@
 package dev.cluvex.zedsecure.core
 
 import java.io.File
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 
 /**
  * Process adapter for the separately packaged Aether executable.
@@ -12,12 +14,22 @@ import java.io.File
 internal class AetherEngineProcess(
     private val nativeLibraryDir: File,
     private val workingDirectory: File,
+    private val sealIdentitiesOnStop: Boolean = true,
 ) {
     @Volatile private var process: Process? = null
     private val recent = java.util.ArrayDeque<String>()
+    private val registrationReadySignal = CountDownLatch(1)
 
     /** True once the engine's scanner has reported at least one reachable gateway candidate. */
     @Volatile var candidateSeen: Boolean = false
+        private set
+
+    /** True only after native Aether confirms that the requested identity set was saved. */
+    @Volatile var registrationReady: Boolean = false
+        private set
+
+    /** Last endpoint selected by Aether's native scan, when the core reports one. */
+    @Volatile var scanResult: AetherSmart2ScanParser.Result? = null
         private set
 
     /** Last few engine output lines, for a readable error when the engine dies or never connects. */
@@ -26,6 +38,9 @@ internal class AetherEngineProcess(
     @Synchronized
     fun start(arguments: List<String>, environment: Map<String, String> = emptyMap()) {
         check(process?.let(::isProcessAlive) != true) { "Aether is already running" }
+        candidateSeen = false
+        registrationReady = false
+        scanResult = null
         AetherIdentityVault.sealAndShred(workingDirectory)
         AetherIdentityVault.unsealInto(workingDirectory)
         val executable = File(nativeLibraryDir, "libaether.so")
@@ -56,7 +71,15 @@ internal class AetherEngineProcess(
                 child.inputStream.bufferedReader().useLines { lines ->
                     lines.forEach {
                         LogBus.append("I/Aether: " + it.take(MAX_LOG_LINE))
+                        AetherSmart2ScanParser.parse(it)?.let { selected ->
+                            scanResult = selected
+                            candidateSeen = true
+                        }
                         if (it.contains("candidate ok")) candidateSeen = true
+                        if (AetherIdentityManager.isReadyLine(it)) {
+                            registrationReady = true
+                            registrationReadySignal.countDown()
+                        }
                         synchronized(recent) {
                             recent.addLast(it.take(160))
                             while (recent.size > 4) recent.removeFirst()
@@ -79,6 +102,10 @@ internal class AetherEngineProcess(
 
     fun awaitExit(): Int? = process?.waitFor()
 
+    /** Wait for the native core's explicit identity-registration completion line. */
+    fun awaitRegistration(timeoutMs: Long): Boolean =
+        registrationReady || registrationReadySignal.await(timeoutMs, TimeUnit.MILLISECONDS)
+
     @Synchronized
     fun stop() {
         val child = process
@@ -96,7 +123,7 @@ internal class AetherEngineProcess(
             runCatching { child.waitFor() }
             process = null
         }
-        AetherIdentityVault.sealAndShred(workingDirectory)
+        if (sealIdentitiesOnStop) AetherIdentityVault.sealAndShred(workingDirectory)
     }
 
     companion object {

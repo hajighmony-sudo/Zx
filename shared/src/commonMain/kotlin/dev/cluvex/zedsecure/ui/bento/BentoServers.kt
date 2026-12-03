@@ -3,6 +3,7 @@
 package dev.cluvex.zedsecure.ui.bento
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -33,7 +34,10 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
@@ -41,6 +45,8 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import dev.cluvex.zedsecure.domain.config.Subscription
+import dev.cluvex.zedsecure.domain.model.AppDesign
+import dev.cluvex.zedsecure.ui.theme.LocalAppDesign
 import dev.cluvex.zedsecure.shared.resources.Res
 import dev.cluvex.zedsecure.shared.resources.bento_sub_meta
 import dev.cluvex.zedsecure.shared.resources.bento_updated_days
@@ -86,16 +92,53 @@ fun BentoServerRow(
     menu: @Composable ColumnScope.(close: () -> Unit) -> Unit,
 ) {
     val c = Bento.colors
+    val zxGlass = LocalAppDesign.current == AppDesign.Zx
     val singBox = detail.endsWith(SING_BOX_SUFFIX)
     val plain = if (singBox) detail.removeSuffix(SING_BOX_SUFFIX) else detail
     val highlight = (selecting && selected) || (!selecting && active)
+    val rowFill = if (zxGlass) {
+        if (highlight) {
+            Brush.linearGradient(
+                listOf(
+                    c.selected.copy(alpha = 0.88f),
+                    c.violet.container.copy(alpha = 0.70f),
+                    c.cyan.container.copy(alpha = 0.58f),
+                ),
+            )
+        } else {
+            Brush.linearGradient(
+                listOf(
+                    c.surface.copy(alpha = 0.78f),
+                    c.surface2.copy(alpha = 0.55f),
+                ),
+            )
+        }
+    } else SolidColor(if (highlight) c.selected else c.surface)
+    val rowRim = Brush.linearGradient(
+        listOf(
+            Color.White.copy(alpha = if (highlight) 0.58f else 0.32f),
+            MaterialTheme.colorScheme.primary.copy(alpha = if (highlight) 0.52f else 0.24f),
+            MaterialTheme.colorScheme.tertiary.copy(alpha = if (highlight) 0.40f else 0.18f),
+            c.line.copy(alpha = 0.30f),
+        ),
+    )
     var menuOpen by remember { mutableStateOf(false) }
     Row(
         modifier
             .fillMaxWidth()
-            .heightIn(min = BentoMetrics.rowMin())
+            .heightIn(min = maxOf(48.dp, BentoMetrics.rowMin()))
+            .then(
+                if (zxGlass) Modifier.shadow(
+                    if (highlight) 12.dp else 6.dp,
+                    shape,
+                    clip = false,
+                    ambientColor = Color.Black.copy(alpha = 0.22f),
+                    spotColor = if (highlight) MaterialTheme.colorScheme.primary.copy(alpha = 0.20f) else Color.Black.copy(alpha = 0.12f),
+                ) else Modifier,
+            )
             .clip(shape)
-            .background(if (highlight) c.selected else c.surface)
+            .background(rowFill, shape)
+            .then(if (zxGlass) Modifier.border(if (highlight) 1.15.dp else 0.8.dp, rowRim, shape) else Modifier)
             .clickable(role = Role.Button, onClick = onClick)
             .padding(start = 14.dp, end = 2.dp, top = 8.dp, bottom = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -339,16 +382,24 @@ fun BentoProviderCard(
 
 @Composable
 private fun LinkChip(label: String, tone: BentoTone, onClick: () -> Unit) {
+    val zx = LocalAppDesign.current == AppDesign.Zx
+    val shape = if (zx) RoundedCornerShape(8.dp, 16.dp, 8.dp, 16.dp) else RoundedCornerShape(17.dp)
     Box(
         Modifier
-            .height(34.dp)
-            .clip(RoundedCornerShape(17.dp))
-            .background(tone.content.copy(alpha = 0.14f))
+            .height(36.dp)
+            .clip(shape)
+            .background(if (zx) MaterialTheme.colorScheme.surfaceContainerHigh else tone.content.copy(alpha = 0.14f))
+            .then(if (zx) Modifier.border(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.7f), shape) else Modifier)
             .clickable(role = Role.Button, onClick = onClick)
             .padding(horizontal = 14.dp),
         contentAlignment = Alignment.Center,
     ) {
-        Text(label, style = MaterialTheme.typography.labelLarge.copy(fontSize = 13.5.sp, fontWeight = FontWeight.SemiBold), color = tone.content, maxLines = 1)
+        Text(
+            label,
+            style = MaterialTheme.typography.labelLarge.copy(fontSize = 13.5.sp, fontWeight = FontWeight.SemiBold),
+            color = if (zx) MaterialTheme.colorScheme.onSurface else tone.content,
+            maxLines = 1,
+        )
     }
 }
 

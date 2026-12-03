@@ -1,0 +1,266 @@
+name: ZX CI · GP Validation
+
+on:
+  push:
+    branches: [GP]
+    paths:
+      - ".github/workflows/zx-ci.yml"
+      - ".github/workflows/**"
+      - "app/**"
+      - "shared/**"
+      - "gradle/**"
+      - "gradle.properties"
+      - "build.gradle.kts"
+      - "settings.gradle.kts"
+      - "gradlew"
+      - "gradlew.bat"
+      - "tools/**"
+      - ".gitmodules"
+      - "native/aether"
+      - "native/aether-qw"
+      - "native/aether-qw/**"
+  pull_request:
+    branches: [GP]
+    paths:
+      - ".github/workflows/**"
+      - "app/**"
+      - "shared/**"
+      - "gradle/**"
+      - "gradle.properties"
+      - "build.gradle.kts"
+      - "settings.gradle.kts"
+      - "gradlew"
+      - "gradlew.bat"
+      - "tools/**"
+      - ".gitmodules"
+      - "native/aether"
+      - "native/aether-qw"
+      - "native/aether-qw/**"
+  workflow_dispatch:
+
+# This workflow has its own concurrency group and never cancels the existing GP pipelines.
+concurrency:
+  group: zx-ci-gp-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  validate-and-build:
+    name: Validate GP and build Android debug APKs
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - name: Checkout source
+        uses: actions/checkout@v7
+        with:
+          submodules: recursive
+
+      - name: Set up Java 21
+        uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: "21"
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v5
+
+      # Maven Central started enforcing stricter consumption limits. Keep this
+      # mirror configuration inside this workflow; project Gradle files remain untouched.
+      - name: Configure Google-hosted Maven Central mirror
+        shell: bash
+        run: |
+          set -euo pipefail
+          cat > "$RUNNER_TEMP/zx-maven-central-mirror.init.gradle" <<'EOF'
+          import org.gradle.api.artifacts.repositories.MavenArtifactRepository
+
+          def replaceRetiredComposeRepo = { repository ->
+              if (repository instanceof MavenArtifactRepository &&
+                  repository.url.toString().contains("maven.pkg.jetbrains.space/public/p/compose/dev")) {
+                  repository.setUrl(uri("https://packages.jetbrains.team/maven/p/cmp/dev"))
+              }
+          }
+
+          def installCentralMirror = { repositories ->
+              repositories.all { repository ->
+                  replaceRetiredComposeRepo(repository)
+                  // The Gradle Plugin Portal redirects Kotlin artifacts to Maven Central.
+                  // Exclude those artifacts here so the Google-hosted Central mirror
+                  // resolves them instead of hitting Central's rate-limited endpoint.
+                  if (repository instanceof MavenArtifactRepository &&
+                      repository.url.toString().contains("plugins.gradle.org/m2")) {
+                      repository.content { excludeGroup("org.jetbrains.kotlin") }
+                  }
+              }
+
+              def centralRepositories = repositories.findAll { repository ->
+                  repository instanceof MavenArtifactRepository &&
+                      (repository.url.toString().contains("repo.maven.apache.org/maven2") ||
+                       repository.url.toString().contains("repo1.maven.org/maven2"))
+              }
+
+              centralRepositories.each { repositories.remove(it) }
+
+              repositories.maven {
+                  name = "GoogleCloudMavenCentralMirror"
+                  url = uri("https://maven-central.storage-download.googleapis.com/maven2/")
+              }
+              // Do not re-add repo.maven.apache.org: the mirror above is the Central fallback.
+          }
+
+          gradle.settingsEvaluated { settings ->
+              installCentralMirror(settings.dependencyResolutionManagement.repositories)
+              installCentralMirror(settings.pluginManagement.repositories)
+          }
+
+          // Also rewrite repositories registered at project scope, where this build
+          // currently requests the retired Compose Maven hostname.
+          gradle.beforeProject { project ->
+              project.repositories.all { repository -> replaceRetiredComposeRepo(repository) }
+              project.repositories.whenObjectAdded { repository -> replaceRetiredComposeRepo(repository) }
+          }
+          EOF
+
+      - name: Set up Go
+        uses: actions/setup-go@v6
+        with:
+          go-version: stable
+          cache: false
+
+      - name: Install Rust Android targets and cargo-ndk
+        shell: bash
+        run: |
+          set -euo pipefail
+          rustup toolchain install stable --profile minimal
+          rustup default stable
+          rustup target add aarch64-linux-android armv7-linux-androideabi x86_64-linux-android
+          cargo install cargo-ndk --locked
+
+      - name: Build merged QW/Cluvex Aether native engine
+        run: bash ./tools/build-aether-engine.sh
+
+      - name: Download and verify Android engines
+        run: ./tools/get-cores.sh android
+
+      - name: Run Android unit tests
+        id: unit_tests
+        continue-on-error: true
+        shell: bash
+        run: |
+          set -euo pipefail
+          log_file="$RUNNER_TEMP/zx-unit-tests.log"
+
+          for attempt in 1 2 3 4 5; do
+            if ./gradlew --no-daemon --no-configuration-cache --warning-mode all --init-script "$RUNNER_TEMP/zx-maven-central-mirror.init.gradle" :app:testDebugUnitTest 2>&1 | tee "$log_file"; then
+              exit 0
+            fi
+
+            # Retry only transient repository/network failures such as Maven Central HTTP 429.
+            if ! grep -Eqi '429|Too Many Requests|temporarily unavailable|Could not GET|timed out' "$log_file"; then
+              echo "::error::Android unit tests failed for a non-transient reason."
+              exit 1
+            fi
+
+            if [ "$attempt" -eq 5 ]; then
+              echo "::error::Android unit tests could not resolve dependencies after 5 attempts."
+              exit 1
+            fi
+
+            delay=$((30 * (2 ** (attempt - 1))))
+            echo "Transient dependency download failure; retrying in ${delay}s (attempt $attempt/5)."
+            sleep "$delay"
+          done
+
+      - name: Build Android debug APKs
+        id: build_apks
+        shell: bash
+        run: |
+          set -euo pipefail
+          for attempt in 1 2 3 4; do
+            if ./gradlew --no-daemon --no-configuration-cache --warning-mode all --init-script "$RUNNER_TEMP/zx-maven-central-mirror.init.gradle" :app:assembleDebug; then
+              exit 0
+            fi
+            if [ "$attempt" -eq 4 ]; then
+              echo "::error::Android debug APK build failed after 4 attempts."
+              exit 1
+            fi
+            echo "Gradle APK build failed; retrying in 30 seconds (attempt $attempt/4)."
+            sleep 30
+          done
+
+      - name: Verify and collect APKs
+        id: verify_apks
+        shell: bash
+        run: |
+          set -euo pipefail
+          version="$(grep '^zedsecure.versionName=' gradle.properties | cut -d= -f2)"
+          mkdir -p dist
+
+          for abi in arm64-v8a armeabi-v7a x86_64; do
+            apk="$(find app/build/outputs/apk/debug -type f -name "*${abi}*debug*.apk" -print -quit)"
+            if [ -z "$apk" ]; then
+              echo "::error::Debug APK for $abi was not produced."
+              find app/build/outputs/apk/debug -type f -print || true
+              exit 1
+            fi
+            cp "$apk" "dist/ZX-VPN-$version-GP-CI-$abi.apk"
+          done
+
+          build_tools="$(find "$ANDROID_HOME/build-tools" -mindepth 1 -maxdepth 1 -type d | sort -V | tail -1)"
+          test -x "$build_tools/apksigner"
+          for apk in dist/*.apk; do
+            "$build_tools/apksigner" verify "$apk"
+          done
+
+          (cd dist && sha256sum *.apk > SHA256SUMS.txt)
+          ls -lh dist
+
+      - name: Upload verified Android debug APKs
+        id: upload_apks
+        uses: actions/upload-artifact@v7
+        with:
+          name: ZX-GP-CI-Android-Debug
+          path: dist/*
+          if-no-files-found: error
+          retention-days: 14
+
+      - name: Add CI summary
+        if: always()
+        shell: bash
+        env:
+          UNIT_TEST_RESULT: ${{ steps.unit_tests.outcome }}
+          APK_BUILD_RESULT: ${{ steps.build_apks.outcome }}
+          APK_VERIFY_RESULT: ${{ steps.verify_apks.outcome }}
+          APK_UPLOAD_RESULT: ${{ steps.upload_apks.outcome }}
+        run: |
+          {
+            echo "## ZX CI · GP"
+            echo "- Commit: $GITHUB_SHA"
+            echo "- Branch/ref: $GITHUB_REF"
+            echo "- Unit tests: $UNIT_TEST_RESULT"
+            echo "- APK build: $APK_BUILD_RESULT"
+            echo "- APK verification: $APK_VERIFY_RESULT"
+            echo "- APK upload: $APK_UPLOAD_RESULT"
+            echo "- APK targets: arm64-v8a, armeabi-v7a, x86_64."
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Enforce final CI result
+        if: always()
+        shell: bash
+        env:
+          UNIT_TEST_RESULT: ${{ steps.unit_tests.outcome }}
+          APK_BUILD_RESULT: ${{ steps.build_apks.outcome }}
+          APK_VERIFY_RESULT: ${{ steps.verify_apks.outcome }}
+          APK_UPLOAD_RESULT: ${{ steps.upload_apks.outcome }}
+        run: |
+          set -euo pipefail
+          failed=0
+          for check in UNIT_TEST_RESULT APK_BUILD_RESULT APK_VERIFY_RESULT APK_UPLOAD_RESULT; do
+            value="${!check}"
+            if [ "$value" != "success" ]; then
+              echo "::error::$check finished with status: $value"
+              failed=1
+            fi
+          done
+          exit "$failed"

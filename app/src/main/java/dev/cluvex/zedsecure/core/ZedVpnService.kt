@@ -97,7 +97,16 @@ class ZedVpnService : VpnService() {
     private var attemptJob: Job? = null
     @Volatile private var attemptStartedAt = 0L
     private var retryDelayMs = RETRY_FIRST_MS
+    private val AETHER_SMART2_STARTUP_BUDGET_MS = 180_000L
 
+    @Volatile private var flashSignalsEnabled = true
+    @Volatile private var flashTrafficConfirmed = false
+    private var flashConnectFirstOnMs = 500
+    private var flashConnectSecondOnMs = 2500
+    private var flashDisconnectBlinkCount = 3
+    private var flashDisconnectIntervalMs = 140
+    private var flashConnectJob: Job? = null
+    @Volatile private var flashCameraId: String? = null
     private var connected = false
 
     private var proxyOnly = false
@@ -249,6 +258,13 @@ class ZedVpnService : VpnService() {
         userStop = false
         killSwitchActive = false
         connected = false
+        flashSignalsEnabled = settings.flashConnectionSignals
+        flashTrafficConfirmed = false
+        flashConnectFirstOnMs = settings.flashConnectFirstOnMs.coerceIn(100, 5000)
+        flashConnectSecondOnMs = settings.flashConnectSecondOnMs.coerceIn(100, 10000)
+        flashDisconnectBlinkCount = settings.flashDisconnectBlinkCount.coerceIn(1, 10)
+        flashDisconnectIntervalMs = settings.flashDisconnectIntervalMs.coerceIn(50, 1000)
+        flashConnectJob?.cancel()
         showSpeed = settings.speedInNotification
         livePromotion = settings.liveNotification
         notifChip = settings.notifChip
@@ -322,7 +338,7 @@ class ZedVpnService : VpnService() {
                     // CleanBrowsing Adult Filter blocks adult domains and enforces SafeSearch.
                     runCatching { addDnsServer("185.228.168.10") }
                     runCatching { addDnsServer("185.228.169.11") }
-                } else if (kind == VpnManager.KIND_XRAY) {
+                } else if (kind == VpnManager.KIND_XRAY || kind == VpnManager.KIND_AETHER2) {
                     val vpnDns = if (settings.localDnsEnabled) emptyList()
                     else vpnDnsServers(settings.vpnDns, settings.enableIpv6)
                     if (vpnDns.isNotEmpty()) vpnDns.forEach { runCatching { addDnsServer(it) } }
@@ -356,6 +372,7 @@ class ZedVpnService : VpnService() {
         VpnManager.setActiveKind(kind)
 
         if (kind == VpnManager.KIND_AETHER) { startAether(configJson, descriptor, tunMtu); return }
+        if (kind == VpnManager.KIND_AETHER2) { startAether2(configJson, socksPort, descriptor, tunMtu); return }
 
         when (kind) {
             VpnManager.KIND_PSIPHON -> startPsiphon(configJson, descriptor, tunMtu)
@@ -777,6 +794,7 @@ class ZedVpnService : VpnService() {
         LogBus.append("I/ZX: core = Aether (${profile.protocol.uppercase()}, h2=${profile.http2}, noize=${profile.noize}); Xray only serves as the local routing front, all traffic leaves through Aether")
         VpnManager.setActiveKind(kind)
         advance(VpnNotifications.Stage.Engine)
+        val aetherPort = LocalPorts.AETHER2_SOCKS
         scope.launch(Dispatchers.IO) {
             var lastDetail = ""
             try {
@@ -909,11 +927,228 @@ class ZedVpnService : VpnService() {
                             if (lastDetail.isNotBlank()) " ($lastDetail)" else "",
                     )
                 }
-                bridgeEngine(descriptor, readyPort, tunMtu)
+                bridgeEngine(descriptor, readyPort, tunMtu, verifyTraffic = true)
                 LogBus.append("I/Aether: native engine ready on 127.0.0.1:$readyPort")
             } catch (e: Exception) {
                 if (userStop) return@launch
                 Log.e(TAG, "Aether startup failed", e)
+                VpnManager.onError(e.message ?: getString(R.string.engine_failed_tunnel))
+                stopEverything()
+            }
+        }
+    }
+
+    /**
+     * Runs Xray as the DNS/routing front and Aether in Psiphon CDN-only mode.
+     * Aether uses Xray's secondary mixed inbound as its upstream; that inbound
+     * is routed directly, so the proxy chain cannot loop back into Aether.
+     */
+    /**
+     * Native Aether is the primary transport in Smart 2. Xray remains the local
+     * DNS/routing front and sends its proxy outbound to Aether's loopback SOCKS listener.
+     */
+    private fun startAether2(
+        configJson: String,
+        socksPort: Int,
+        descriptor: ParcelFileDescriptor,
+        tunMtu: Int,
+    ) {
+        val profile = dev.cluvex.zedsecure.domain.config.AetherSmart2Profile.decode(configJson)
+        if (profile == null) {
+            VpnManager.onError(getString(R.string.config_invalid))
+            stopEverything()
+            return
+        }
+        VpnManager.setActiveKind(kind)
+        advance(VpnNotifications.Stage.Engine)
+        val aetherPort = LocalPorts.AETHER2_SOCKS
+        scope.launch(Dispatchers.IO) {
+            var routeReady = false
+            var lastDetail = ""
+            try {
+                // Reserve the Xray upstream inbound first, then choose Aether's SOCKS
+                // listener around it. The two listeners must never share a port: if the
+                // preferred Aether port happened to be 10822, xrayConfig() rejected the
+                // profile (and a busy upstream port could make Xray fail to start).
+                // Keep all three loopback listeners disjoint:
+                // Xray's app-facing SOCKS pair, Aether's SOCKS listener, and
+                // Xray's secondary inbound used by the Aether Smart 2 pipeline.
+                val xrayPorts = setOf(socksPort, socksPort + 1)
+                val upstreamPort = LocalPortPicker.pick(
+                    LocalPorts.AETHER2_UPSTREAM,
+                    taken = xrayPorts,
+                )
+                val aetherPort = LocalPortPicker.pick(
+                    LocalPorts.AETHER2_SOCKS,
+                    taken = xrayPorts + upstreamPort,
+                )
+                val template = profile.xrayConfig(aetherPort, upstreamPort)
+                val geoReady = runCatching {
+                    dev.cluvex.zedsecure.data.assets.GeoAssetsRepository(this@ZedVpnService).allPresent()
+                }.getOrDefault(false)
+                val normalized = XrayJsonBuilder.normalizeRawJson(
+                    template,
+                    socksPort = LocalPorts.XRAY_SOCKS,
+                    geoAssetsAvailable = geoReady,
+                )
+                if (!XrayController.start(ported(normalized, socksPort))) {
+                    throw IllegalStateException(coreStartError())
+                }
+                onXrayStarted()
+
+                val workDir = java.io.File(filesDir, "aether-smart2").apply { mkdirs() }
+                val psiphonBinary = java.io.File(applicationInfo.nativeLibraryDir, "libpsiphon-tunnel-core.so")
+                if (profile.aetherProfile.smartFailover) {
+                    val identitiesReady = AetherIdentityManager.ensureAll(
+                        java.io.File(applicationInfo.nativeLibraryDir),
+                        workDir,
+                        apiAddress = profile.aetherProfile.apiAddress,
+                    )
+                    if (identitiesReady) {
+                        LogBus.append("I/Aether Smart 2: native WARP identities are ready")
+                    } else {
+                        LogBus.append("W/Aether Smart 2: identity preflight did not complete; continuing with native connection attempts")
+                    }
+                }
+                val routes = if (profile.aetherProfile.smartFailover) listOf("warp", "psiphon", "tor") else listOf("warp")
+                var ready = false
+                for (route in routes) {
+                    if (userStop) return@launch
+                    if (route == "psiphon" && (!psiphonBinary.isFile ||
+                            (!psiphonBinary.canExecute() && !psiphonBinary.setExecutable(true, false)) ||
+                            !psiphonBinary.canExecute())
+                    ) {
+                        lastDetail = "Aether Psiphon runtime is not packaged for this ABI"
+                        LogBus.append("W/Aether Smart 2: $lastDetail")
+                        continue
+                    }
+                    val variants = if (route == "warp") profile.aetherProfile.attempts() else listOf(profile.aetherProfile)
+                    for ((index, variant) in variants.withIndex()) {
+                        if (userStop) return@launch
+                        val engine = AetherEngineProcess(java.io.File(applicationInfo.nativeLibraryDir), workDir)
+                        aetherEngine = engine
+                        val environment = when (route) {
+                            "psiphon" -> mapOf(
+                                "AETHER_PSIPHON" to "only",
+                                "AETHER_TOR" to "off",
+                                "AETHER_PSIPHON_BIN" to psiphonBinary.absolutePath,
+                                "AETHER_PSIPHON_DIR" to java.io.File(filesDir, "aether-smart2-psiphon").absolutePath,
+                                "AETHER_PSIPHON_READY_SECS" to "180",
+                            )
+                            "tor" -> mapOf(
+                                "AETHER_PSIPHON" to "off",
+                                "AETHER_TOR" to "only",
+                                "AETHER_TOR_DIR" to java.io.File(filesDir, "aether-smart2-tor").absolutePath,
+                            )
+                            else -> emptyMap()
+                        }
+                        val routeLabel = when (route) {
+                            "psiphon" -> "Psiphon-only fallback"
+                            "tor" -> "Tor-only fallback"
+                            else -> "Aether ${variant.protocol.uppercase()}"
+                        }
+                        LogBus.append(
+                            "I/Aether Smart 2: $routeLabel attempt ${index + 1}/${variants.size}; " +
+                                "scan=${variant.scanMode}, noize=${variant.noize}, h2=${variant.http2}",
+                        )
+                        engine.start(variant.toArgs(aetherPort, workDir.absolutePath), environment)
+                        aetherWatch?.cancel()
+                        aetherWatch = scope.launch(Dispatchers.IO) {
+                            val exitCode = runCatching { engine.awaitExit() }.getOrNull()
+                            if (!userStop && engine === aetherEngine && routeReady &&
+                                (connected || VpnManager.status.value.state.isTransitioning)
+                            ) {
+                                onTunnelFailed("Aether Smart 2 stopped unexpectedly (exit ${exitCode ?: "unknown"})")
+                            }
+                        }
+
+                        val budget = when (route) {
+                            "psiphon" -> AETHER_PSIPHON_STARTUP_BUDGET_MS
+                            "tor" -> AETHER_TOR_STARTUP_BUDGET_MS
+                            else -> variant.startupBudgetMs()
+                        }
+                        val began = System.currentTimeMillis()
+                        val deadline = began + budget
+                        var attemptReady = false
+                        while (System.currentTimeMillis() < deadline) {
+                            if (userStop) return@launch
+                            if (!engine.isAlive()) break
+                            if (route == "warp" && !engine.candidateSeen &&
+                                System.currentTimeMillis() - began > NO_CANDIDATE_GRACE_MS &&
+                                index < variants.lastIndex
+                            ) {
+                                LogBus.append("W/Aether Smart 2: no candidate seen; moving to the next native Aether profile")
+                                break
+                            }
+                            // Diagnose the native Aether listener separately from the Xray
+                            // front. A healthy Xray process alone does not prove its upstream
+                            // SOCKS chain is carrying traffic.
+                            val nativeReady = runCatching {
+                                TunnelReadiness.verifyAny(
+                                    aetherPort,
+                                    timeoutMs = if (engine.candidateSeen) 12_000 else 2_500,
+                                    hosts = listOf("cp.cloudflare.com", "www.cloudflare.com", "example.com"),
+                                    connectTimeoutMs = 1_200,
+                                )
+                            }.getOrDefault(false)
+                            if (!nativeReady) {
+                                kotlinx.coroutines.delay(500)
+                                continue
+                            }
+                            LogBus.append("I/Aether Smart 2: native SOCKS listener ready on 127.0.0.1:$aetherPort")
+
+                            attemptReady = runCatching {
+                                TunnelReadiness.verifyAny(
+                                    socksPort,
+                                    timeoutMs = if (engine.candidateSeen) 12_000 else 2_500,
+                                    hosts = listOf("cp.cloudflare.com", "www.cloudflare.com", "example.com"),
+                                    connectTimeoutMs = 1_200,
+                                )
+                            }.getOrDefault(false)
+                            if (!attemptReady) {
+                                LogBus.append("W/Aether Smart 2: native SOCKS is reachable, but Xray front on 127.0.0.1:$socksPort did not pass traffic")
+                            }
+                            if (attemptReady) {
+                                engine.scanResult?.let { selected ->
+                                    val inner = selected.innerEndpoint?.let { " · inner $it" }.orEmpty()
+                                    LogBus.append("I/Aether Smart 2: native scan selected ${selected.protocol} endpoint ${selected.endpoint}$inner")
+                                }
+                                val measuredRtt = runCatching {
+                                    AetherSmart2DelayTester.measure(socksPort, timeoutMs = 6_000L)
+                                }.getOrNull()
+                                if (measuredRtt != null) {
+                                    LogBus.append("I/Aether Smart 2: end-to-end tunnel RTT ${measuredRtt} ms")
+                                }
+                                break
+                            }
+                            kotlinx.coroutines.delay(500)
+                        }
+                        if (attemptReady) {
+                            routeReady = true
+                            ready = true
+                            aetherRouteLabel = route
+                            LogBus.append("I/Aether Smart 2: $routeLabel passed end-to-end Xray → Aether verification")
+                            break
+                        }
+                        lastDetail = engine.lastLines()
+                        LogBus.append("W/Aether Smart 2: $routeLabel attempt failed; $lastDetail")
+                        aetherWatch?.cancel()
+                        engine.stop()
+                    }
+                    if (ready) break
+                }
+                check(ready) {
+                    "Aether Smart 2 could not establish a native Aether route" +
+                        lastDetail.takeIf { it.isNotBlank() }?.let { ": $it" }.orEmpty()
+                }
+                // bridgeEngine owns the FrontCore listener, TUN bridge and connected state.
+                // Do not treat its Unit return value as Boolean or overwrite its app-facing port.
+                bridgeEngine(descriptor, aetherPort, tunMtu, verifyTraffic = true)
+                if (!connected) return@launch
+                LogBus.append("I/Aether Smart 2: native Aether primary engine and Xray DNS/routing front are ready")
+            } catch (e: Exception) {
+                if (userStop) return@launch
+                Log.e(TAG, "Aether Smart 2 startup failed", e)
                 VpnManager.onError(e.message ?: getString(R.string.engine_failed_tunnel))
                 stopEverything()
             }
@@ -1037,6 +1272,7 @@ class ZedVpnService : VpnService() {
         tunMtu: Int,
         onion: Boolean = false,
         unreachable: Int? = null,
+        verifyTraffic: Boolean = false,
     ) {
         if (enginePort <= 0) {
             VpnManager.onError(getString(R.string.crosschain_inner_failed))
@@ -1051,9 +1287,10 @@ class ZedVpnService : VpnService() {
             stopEverything(); return
         }
         if (descriptor != null) {
-            if (!bridge(descriptor, port, tunMtu, pipeline = true)) return
+            if (!bridge(descriptor, port, tunMtu, pipeline = true, verifyTraffic = verifyTraffic)) return
         } else {
             advance(VpnNotifications.Stage.Engine)
+        val aetherPort = LocalPorts.AETHER2_SOCKS
         }
         if (unreachable != null && !TunnelReadiness.verify(port)) {
             VpnManager.onError(getString(unreachable))
@@ -1068,8 +1305,10 @@ class ZedVpnService : VpnService() {
         socksPort: Int,
         tunMtu: Int,
         pipeline: Boolean = false,
+        verifyTraffic: Boolean = false,
     ): Boolean {
         advance(VpnNotifications.Stage.Engine)
+        val aetherPort = LocalPorts.AETHER2_SOCKS
 
         val startHev = {
             HevTunCore.start(
@@ -1129,6 +1368,16 @@ class ZedVpnService : VpnService() {
             }
         }
 
+        if (ok && verifyTraffic && !TunnelReadiness.verifyThroughTun(timeoutMs = 4_000, attempts = 2)) {
+            LogBus.append("E/TUN: proxy core started, but real app traffic did not pass through the VPN interface")
+            VpnManager.onError(getString(R.string.engine_failed_tunnel))
+            stopEverything()
+            return false
+        }
+        if (ok && verifyTraffic) {
+            LogBus.append("I/TUN: real app traffic passed through the VPN interface and proxy pipeline")
+        }
+
         if (!ok) {
             VpnManager.onError(getString(R.string.engine_failed_tunnel))
             stopEverything()
@@ -1163,6 +1412,7 @@ class ZedVpnService : VpnService() {
             VpnManager.KIND_SSH -> "SSH"
             VpnManager.KIND_OPENCONNECT -> "OpenConnect"
             VpnManager.KIND_SINGBOX -> "sing-box"
+            VpnManager.KIND_AETHER2 -> "Aether 2 · Psiphon CDN"
             VpnManager.KIND_AETHER -> when (aetherRouteLabel) {
                 "psiphon" -> "Aether · Psiphon"
                 "tor" -> "Aether · Tor"
@@ -1186,6 +1436,7 @@ class ZedVpnService : VpnService() {
         VpnManager.KIND_TOR -> "Tor"
         VpnManager.KIND_SSH -> "SSH"
         VpnManager.KIND_AETHER -> "Aether"
+        VpnManager.KIND_AETHER2 -> "Aether 2"
         else -> "Xray"
     }
 
@@ -1425,6 +1676,7 @@ class ZedVpnService : VpnService() {
                 delay(waited)
                 val running = when (kind) {
                     VpnManager.KIND_AETHER -> aetherEngine?.isAlive() == true && FrontCore.isRunning
+                    VpnManager.KIND_AETHER2 -> aetherEngine?.isAlive() == true && FrontCore.isRunning
                     VpnManager.KIND_PSIPHON -> psiphon?.isRunning == true
                     VpnManager.KIND_DNS_TUNNEL -> dnsTunnel?.isRunning == true
                     VpnManager.KIND_MASTERDNS -> masterDns?.isRunning == true
@@ -1468,6 +1720,10 @@ class ZedVpnService : VpnService() {
                 }
                 totalDown += down
                 totalUp += up
+                if (flashSignalsEnabled && !flashTrafficConfirmed && (down > 0L || up > 0L)) {
+                    flashTrafficConfirmed = true
+                    playFlashConnectSignal()
+                }
 
                 val seconds = (waited / 1000L).coerceAtLeast(1L)
                 VpnManager.onMetrics(elapsed, down / seconds, up / seconds, totalDown, totalUp)
@@ -1582,7 +1838,7 @@ class ZedVpnService : VpnService() {
             VpnBypassLan.Bypass -> true
             VpnBypassLan.NotBypass -> false
             VpnBypassLan.FollowConfig ->
-                if (kind == VpnManager.KIND_XRAY || kind == VpnManager.KIND_SNISPOOF) {
+                if (kind == VpnManager.KIND_XRAY || kind == VpnManager.KIND_SNISPOOF || kind == VpnManager.KIND_AETHER2) {
                     configRoutesPrivateDirect(configJson)
                 } else {
                     RoutingMigration.effectiveRulesets(settings).any { rule ->
@@ -1593,8 +1849,9 @@ class ZedVpnService : VpnService() {
         }
 
     private fun configRoutesPrivateDirect(configJson: String): Boolean = runCatching {
-        val root = JSONObject(configJson)
-
+        val smart2 = dev.cluvex.zedsecure.domain.config.AetherSmart2Profile.decode(configJson)
+        val source = smart2?.xrayConfig(LocalPorts.AETHER2_SOCKS, LocalPorts.AETHER2_UPSTREAM) ?: configJson
+        val root = JSONObject(source)
         val xray = root.optJSONObject("xray") ?: root
         val rules = xray.optJSONObject("routing")?.optJSONArray("rules") ?: return false
         for (i in 0 until rules.length()) {
@@ -1617,7 +1874,11 @@ class ZedVpnService : VpnService() {
     private fun VpnService.Builder.addDnsServersFrom(configJson: String) {
         var added = false
         runCatching {
-            val dns = JSONObject(configJson).optJSONObject("dns") ?: return@runCatching
+            val smart2 = dev.cluvex.zedsecure.domain.config.AetherSmart2Profile.decode(configJson)
+            val source = smart2?.xrayConfig(LocalPorts.AETHER2_SOCKS, LocalPorts.AETHER2_UPSTREAM) ?: configJson
+            val root = JSONObject(source)
+            val xray = root.optJSONObject("xray") ?: root
+            val dns = xray.optJSONObject("dns") ?: return@runCatching
             val servers = dns.optJSONArray("servers") ?: return@runCatching
             for (i in 0 until servers.length()) {
                 val entry = servers.opt(i)
@@ -1626,7 +1887,7 @@ class ZedVpnService : VpnService() {
                     is JSONObject -> entry.optString("address").ifBlank { null }
                     else -> null
                 }
-                if (addr != null && !addr.startsWith("http")) {
+                if (addr != null && !addr.startsWith("http") && addr != "fakedns" && addr != "localhost") {
                     runCatching { addDnsServer(addr); added = true }
                 }
             }
@@ -1692,6 +1953,9 @@ class ZedVpnService : VpnService() {
     private fun resetSessionState() {
         statsJob?.cancel()
         statsJob = null
+        flashConnectJob?.cancel()
+        flashConnectJob = null
+        flashTrafficConfirmed = false
         connected = false
         aetherRouteLabel = "WARP"
         dnsAutoManaged = false
@@ -1704,6 +1968,64 @@ class ZedVpnService : VpnService() {
 
     private val tearingDown = java.util.concurrent.atomic.AtomicBoolean(false)
 
+    private fun setFlashTorch(enabled: Boolean) {
+        // Use Android's public torch API directly. This controls only the LED:
+        // it does not open the camera or capture images, and needs no CAMERA permission.
+        if (enabled && (!flashSignalsEnabled ||
+                !SettingsRepository(this).settings.value.flashConnectionSignals)
+        ) return
+
+        val manager = getSystemService(android.hardware.camera2.CameraManager::class.java) ?: return
+        if (!enabled) {
+            val cameraId = flashCameraId ?: return
+            runCatching { manager.setTorchMode(cameraId, false) }
+                .onFailure { Log.w(TAG, "flash off signal unavailable", it) }
+            return
+        }
+
+        val cachedId = flashCameraId
+        if (cachedId != null && runCatching { manager.setTorchMode(cachedId, true) }.isSuccess) return
+
+        flashCameraId = null
+        for (cameraId in runCatching { manager.cameraIdList.toList() }.getOrDefault(emptyList())) {
+            if (runCatching { manager.setTorchMode(cameraId, true) }.isSuccess) {
+                flashCameraId = cameraId
+                return
+            }
+        }
+        Log.w(TAG, "no available torch found for flash signal")
+    }
+
+    private fun playFlashConnectSignal() {
+        flashConnectJob?.cancel()
+        flashConnectJob = scope.launch {
+            try {
+                setFlashTorch(true)
+                delay(flashConnectFirstOnMs.toLong())
+                setFlashTorch(false)
+                delay(180L)
+                setFlashTorch(true)
+                delay(flashConnectSecondOnMs.toLong())
+            } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                throw cancelled
+            } finally {
+                setFlashTorch(false)
+            }
+        }
+    }
+
+    /** Runs only for a user-requested disconnect; unexpected failures remain silent. */
+    private fun playManualDisconnectSignalBlocking() {
+        if (!flashSignalsEnabled) return
+        repeat(flashDisconnectBlinkCount) {
+            setFlashTorch(true)
+            Thread.sleep(flashDisconnectIntervalMs.toLong())
+            setFlashTorch(false)
+            Thread.sleep(flashDisconnectIntervalMs.toLong())
+        }
+        setFlashTorch(false)
+    }
+
     private fun stopEverything() {
         if (reconnecting && !userStop && killSwitchEnabled && ensureKillSwitchTun()) {
             holdTraffic(null)
@@ -1715,6 +2037,9 @@ class ZedVpnService : VpnService() {
         dev.cluvex.zedsecure.domain.config.LocalProxyAuth.end()
         val tunToClose = tun
         tun = null
+        val wasConnected = connected
+        val runManualFlash = userStop && wasConnected && flashSignalsEnabled
+        flashConnectJob?.cancel()
         connected = false
         VpnManager.onDisconnected(keepError = !userStop)
         stopForeground(Service.STOP_FOREGROUND_REMOVE)
@@ -1723,6 +2048,7 @@ class ZedVpnService : VpnService() {
         if (Looper.myLooper() != Looper.getMainLooper()) {
             stopEngines()
             runCatching { tunToClose?.close() }
+            if (runManualFlash) runCatching { playManualDisconnectSignalBlocking() }
             stopSelf()
             return
         }
@@ -1731,6 +2057,7 @@ class ZedVpnService : VpnService() {
         Thread({
             runCatching { stopEngines() }
             runCatching { tunToClose?.close() }
+            if (runManualFlash) runCatching { playManualDisconnectSignalBlocking() }
             tearingDown.set(false)
             stopSelf()
         }, "zed-teardown").apply { isDaemon = false }.start()

@@ -13,6 +13,7 @@ import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.gestures.Orientation
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.draggable
@@ -50,8 +51,10 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.PathEffect
@@ -76,6 +79,8 @@ import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import dev.cluvex.zedsecure.domain.model.AppDesign
+import dev.cluvex.zedsecure.ui.theme.LocalAppDesign
 import dev.cluvex.zedsecure.domain.model.BentoConnect
 import dev.cluvex.zedsecure.domain.model.ConnectionState
 import dev.cluvex.zedsecure.shared.resources.Res
@@ -192,12 +197,34 @@ fun BentoConnectBar(
         label = "connect-dot",
     )
 
+    val zxGlass = LocalAppDesign.current == AppDesign.Zx
+    val barShape = BentoShapes.block()
+    val barFill = if (zxGlass) {
+        Brush.linearGradient(
+            listOf(
+                c.lime.copy(alpha = 0.95f),
+                MaterialTheme.colorScheme.tertiary.copy(alpha = 0.55f),
+                c.lime.copy(alpha = 0.88f),
+            ),
+        )
+    } else {
+        androidx.compose.ui.graphics.SolidColor(c.lime)
+    }
+    val barBorder = Brush.linearGradient(
+        listOf(
+            Color.White.copy(alpha = 0.55f),
+            MaterialTheme.colorScheme.primary.copy(alpha = 0.40f),
+            MaterialTheme.colorScheme.tertiary.copy(alpha = 0.28f),
+        ),
+    )
     Column(
         modifier
             .fillMaxWidth()
             .height(84.dp)
-            .clip(BentoShapes.block())
-            .background(c.lime)
+            .then(if (zxGlass) Modifier.shadow(16.dp, barShape, clip = false, ambientColor = Color.Black.copy(alpha = 0.28f), spotColor = c.lime.copy(alpha = 0.22f)) else Modifier)
+            .clip(barShape)
+            .background(barFill, barShape)
+            .then(if (zxGlass) Modifier.border(1.1.dp, barBorder, barShape) else Modifier)
             .semantics(mergeDescendants = true) {
                 role = Role.Button
                 stateDescription = label
@@ -407,6 +434,26 @@ fun BentoConnectButton(
     val squash by animateFloatAsState(if (pressed) 0.97f else 1f, spring(dampingRatio = 0.6f), label = "connect-btn-squash")
     val label = stateLabel(state)
     val action = actionLabel(state)
+    val zxGlass = LocalAppDesign.current == AppDesign.Zx
+    val btnShape = BentoShapes.block()
+    val btnFill = if (zxGlass) {
+        Brush.linearGradient(
+            listOf(
+                bg.copy(alpha = 0.95f),
+                MaterialTheme.colorScheme.tertiary.copy(alpha = if (connected) 0.45f else 0.50f),
+                bg.copy(alpha = 0.88f),
+            ),
+        )
+    } else {
+        androidx.compose.ui.graphics.SolidColor(bg)
+    }
+    val btnBorder = Brush.linearGradient(
+        listOf(
+            Color.White.copy(alpha = 0.58f),
+            MaterialTheme.colorScheme.primary.copy(alpha = 0.42f),
+            MaterialTheme.colorScheme.tertiary.copy(alpha = 0.30f),
+        ),
+    )
     Row(
         modifier
             .fillMaxWidth()
@@ -415,8 +462,10 @@ fun BentoConnectButton(
                 scaleX = squash
                 scaleY = squash
             }
-            .clip(BentoShapes.block())
-            .background(bg)
+            .then(if (zxGlass) Modifier.shadow(18.dp, btnShape, clip = false, ambientColor = Color.Black.copy(alpha = 0.30f), spotColor = bg.copy(alpha = 0.24f)) else Modifier)
+            .clip(btnShape)
+            .background(btnFill, btnShape)
+            .then(if (zxGlass) Modifier.border(1.15.dp, btnBorder, btnShape) else Modifier)
             .semantics { stateDescription = label }
             .clickable(source, ripple(color = fg), enabled = state != ConnectionState.Disconnecting, role = Role.Button, onClickLabel = action) {
                 haptics.performHapticFeedback(HapticFeedbackType.LongPress)

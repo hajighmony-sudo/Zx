@@ -102,12 +102,18 @@ import org.jetbrains.compose.resources.painterResource
 import org.jetbrains.compose.resources.stringResource
 
 @Composable
-fun BentoLookSection(settings: AppSettings, onUpdate: ((AppSettings) -> AppSettings) -> Unit) {
+fun BentoLookSection(
+    settings: AppSettings,
+    onUpdate: ((AppSettings) -> AppSettings) -> Unit,
+    zxMode: Boolean = false,
+) {
     val prefs = settings.bento
     fun edit(change: (BentoPrefs) -> BentoPrefs) = onUpdate { it.copy(bento = change(it.bento)) }
 
     SettingsGroup(stringResource(Res.string.bento_group_look)) {
-        PalettePicker(settings, prefs.palette) { p -> edit { it.copy(palette = p) } }
+        if (!zxMode) {
+            PalettePicker(settings, prefs.palette) { p -> edit { it.copy(palette = p) } }
+        }
         SettingsChoiceRow(
             title = stringResource(Res.string.bento_corners_title),
             summary = null,
@@ -140,13 +146,13 @@ fun BentoLookSection(settings: AppSettings, onUpdate: ((AppSettings) -> AppSetti
             selected = prefs.density,
             onSelected = { v -> edit { it.copy(density = v) } },
         )
-        SettingsSwitchRow(
+        if (!zxMode) SettingsSwitchRow(
             title = stringResource(Res.string.bento_motifs),
             summary = stringResource(Res.string.bento_motifs_sum),
             checked = prefs.motifs,
             onCheckedChange = { v -> edit { it.copy(motifs = v) } },
         )
-        SettingsSwitchRow(
+        if (!zxMode) SettingsSwitchRow(
             title = stringResource(Res.string.bento_playful),
             summary = stringResource(Res.string.bento_playful_sum),
             checked = prefs.playfulTouch,
@@ -155,13 +161,13 @@ fun BentoLookSection(settings: AppSettings, onUpdate: ((AppSettings) -> AppSetti
     }
 
     SettingsGroup(stringResource(Res.string.bento_group_board)) {
-        SettingsSwitchRow(
+        if (!zxMode) SettingsSwitchRow(
             title = stringResource(Res.string.bento_indexes),
             summary = stringResource(Res.string.bento_indexes_sum),
             checked = prefs.indexes,
             onCheckedChange = { v -> edit { it.copy(indexes = v) } },
         )
-        SettingsSwitchRow(
+        if (!zxMode) SettingsSwitchRow(
             title = stringResource(Res.string.bento_live_tiles),
             summary = stringResource(Res.string.bento_live_tiles_sum),
             checked = prefs.liveTiles,
@@ -171,7 +177,7 @@ fun BentoLookSection(settings: AppSettings, onUpdate: ((AppSettings) -> AppSetti
     }
 
     SettingsGroup(stringResource(Res.string.bento_group_home)) {
-        SettingsListRow(
+        if (!zxMode) SettingsListRow(
             title = stringResource(Res.string.bento_connect_title),
             options = listOf(
                 BentoConnect.Slide to stringResource(Res.string.bento_connect_slide),
@@ -184,7 +190,7 @@ fun BentoLookSection(settings: AppSettings, onUpdate: ((AppSettings) -> AppSetti
             selected = prefs.connect,
             onSelected = { v -> edit { it.copy(connect = v) } },
         )
-        if (prefs.connect == BentoConnect.Slide) {
+        if (!zxMode && prefs.connect == BentoConnect.Slide) {
             SettingsSwitchRow(
                 title = stringResource(Res.string.bento_wave),
                 summary = stringResource(Res.string.bento_wave_sum),

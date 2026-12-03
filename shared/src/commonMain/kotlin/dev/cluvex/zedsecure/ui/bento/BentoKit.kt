@@ -45,9 +45,11 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Matrix
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.SolidColor
@@ -70,10 +72,12 @@ import androidx.graphics.shapes.RoundedPolygon
 import coil3.compose.AsyncImage
 import coil3.compose.LocalPlatformContext
 import coil3.request.ImageRequest
+import dev.cluvex.zedsecure.domain.model.AppDesign
 import dev.cluvex.zedsecure.domain.model.BentoCorners
 import dev.cluvex.zedsecure.domain.model.BentoDensity
 import dev.cluvex.zedsecure.domain.model.BentoTitle
 import dev.cluvex.zedsecure.shared.resources.Res
+import dev.cluvex.zedsecure.ui.theme.LocalAppDesign
 import dev.cluvex.zedsecure.shared.resources.action_clear
 import dev.cluvex.zedsecure.shared.resources.action_back
 import dev.cluvex.zedsecure.shared.resources.ic_arrow_back
@@ -243,20 +247,56 @@ fun BentoCard(
         spring(dampingRatio = 0.62f, stiffness = Spring.StiffnessMedium),
         label = "bento-card-press",
     )
+    val zxGlass = LocalAppDesign.current == AppDesign.Zx
+    val surfaceShape = if (zxGlass) RoundedCornerShape(8.dp, 22.dp, 8.dp, 22.dp) else shape
+    val glassBorder = Brush.linearGradient(
+        listOf(
+            MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.88f),
+            MaterialTheme.colorScheme.primary.copy(alpha = 0.22f),
+            MaterialTheme.colorScheme.outline.copy(alpha = 0.58f),
+        ),
+    )
     Box(
         modifier
             .graphicsLayer {
                 scaleX = scale
                 scaleY = scale
             }
-            .clip(shape)
-            .background(tone.container)
-            .bentoMotif(motif ?: NoMotif, tone.content, motifSize, motifRotation, enabled = motif != null && Bento.prefs.motifs)
+            .shadow(if (zxGlass) 10.dp else 0.dp, surfaceShape, clip = false, ambientColor = Color.Black.copy(alpha = 0.28f), spotColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.18f))
+            .clip(surfaceShape)
+            .background(
+                if (zxGlass) {
+                    Brush.linearGradient(
+                        listOf(
+                            MaterialTheme.colorScheme.surfaceContainer.copy(alpha = 0.98f),
+                            MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.98f),
+                        ),
+                    )
+                } else {
+                    androidx.compose.ui.graphics.SolidColor(tone.container)
+                },
+            )
+            .then(
+                if (zxGlass) {
+                    Modifier.background(
+                        Brush.verticalGradient(
+                            listOf(
+                                Color.White.copy(alpha = 0.16f),
+                                Color.Transparent,
+                                Color.Black.copy(alpha = 0.04f),
+                            ),
+                        ),
+                        surfaceShape,
+                    )
+                } else Modifier,
+            )
+            .then(if (zxGlass) Modifier.border(1.dp, glassBorder, surfaceShape) else Modifier)
+            .bentoMotif(motif ?: NoMotif, tone.content, motifSize, motifRotation, enabled = !zxGlass && motif != null && Bento.prefs.motifs)
             .then(
                 if (onClick != null) {
                     Modifier.combinedClickable(
                         interactionSource = source,
-                        indication = ripple(color = tone.content),
+                        indication = ripple(color = if (zxGlass) MaterialTheme.colorScheme.primary else tone.content),
                         role = Role.Button,
                         onClickLabel = onClickLabel,
                         onLongClick = onLongClick,
@@ -267,7 +307,7 @@ fun BentoCard(
                 },
             ),
     ) {
-        CompositionLocalProvider(LocalContentColor provides tone.content) {
+        CompositionLocalProvider(LocalContentColor provides if (zxGlass) MaterialTheme.colorScheme.onSurface else tone.content) {
             Column(Modifier.fillMaxWidth().padding(contentPadding), verticalArrangement = verticalArrangement, content = content)
         }
     }
@@ -345,22 +385,26 @@ fun BentoIconButton(
 ) {
     val source = remember { MutableInteractionSource() }
     val pressed by source.collectIsPressedAsState()
-    val squash by animateFloatAsState(if (pressed) 0.9f else 1f, spring(dampingRatio = 0.55f), label = "icon-squash")
+    val zx = LocalAppDesign.current == AppDesign.Zx
+    val shape = if (zx) RoundedCornerShape(8.dp, 15.dp, 8.dp, 15.dp) else CircleShape
+    val fill = if (zx) MaterialTheme.colorScheme.surfaceContainerHigh else container
+    val ink = if (zx) MaterialTheme.colorScheme.onSurface else content
     Box(
         modifier
             .size(size)
             .graphicsLayer {
-                scaleX = squash
-                scaleY = squash
+                scaleX = if (zx) 1f else if (pressed) 0.9f else 1f
+                scaleY = if (zx) 1f else if (pressed) 0.9f else 1f
                 alpha = if (enabled) 1f else 0.45f
             }
-            .clip(CircleShape)
-            .background(container)
+            .clip(shape)
+            .background(fill)
+            .then(if (zx) Modifier.border(1.dp, MaterialTheme.colorScheme.outlineVariant, shape) else Modifier)
             .semantics { contentDescription = label }
-            .clickable(source, ripple(color = content), enabled = enabled, role = Role.Button, onClick = onClick),
+            .clickable(source, ripple(color = ink), enabled = enabled, role = Role.Button, onClick = onClick),
         contentAlignment = Alignment.Center,
     ) {
-        Icon(painterResource(icon), contentDescription = null, tint = content, modifier = Modifier.size(size * 0.48f))
+        Icon(painterResource(icon), contentDescription = null, tint = ink, modifier = Modifier.size(size * 0.46f))
     }
 }
 
@@ -376,6 +420,7 @@ fun BentoTopBar(
     onTitleClick: (() -> Unit)? = null,
     actions: @Composable RowScope.() -> Unit = {},
 ) {
+    val zx = LocalAppDesign.current == AppDesign.Zx
     Row(
         modifier.fillMaxWidth().padding(start = 20.dp, end = 16.dp, top = 6.dp, bottom = 2.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -383,8 +428,8 @@ fun BentoTopBar(
     ) {
         Text(
             title,
-            style = BentoType.display(),
-            color = Bento.colors.ink,
+            style = if (zx) MaterialTheme.typography.headlineSmall else BentoType.display(),
+            color = if (zx) MaterialTheme.colorScheme.onSurface else Bento.colors.ink,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
             modifier = Modifier
@@ -406,11 +451,12 @@ fun BentoTopBar(
 }
 
 @Composable
-fun BentoCaption(text: String, modifier: Modifier = Modifier, color: Color = Bento.colors.muted) {
+fun BentoCaption(text: String, modifier: Modifier = Modifier, color: Color? = null) {
+    val zx = LocalAppDesign.current == AppDesign.Zx
     Text(
         text.uppercase(),
         style = BentoType.caption(),
-        color = color,
+        color = color ?: if (zx) MaterialTheme.colorScheme.onSurfaceVariant else Bento.colors.muted,
         maxLines = 1,
         overflow = TextOverflow.Ellipsis,
         modifier = modifier.padding(start = 6.dp, end = 6.dp, top = 8.dp, bottom = 2.dp),
@@ -425,40 +471,48 @@ fun BentoSearchField(
     modifier: Modifier = Modifier,
 ) {
     val c = Bento.colors
-    val style = MaterialTheme.typography.bodyLarge.copy(color = c.ink)
+    val zxGlass = LocalAppDesign.current == AppDesign.Zx
+    val shape = if (zxGlass) RoundedCornerShape(8.dp, 18.dp, 8.dp, 18.dp) else RoundedCornerShape(26.dp)
+    val style = MaterialTheme.typography.bodyLarge.copy(color = if (zxGlass) MaterialTheme.colorScheme.onSurface else c.ink)
+    val fill = if (zxGlass) {
+        Brush.linearGradient(listOf(MaterialTheme.colorScheme.surfaceContainer.copy(alpha = 0.98f), MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.98f)))
+    } else androidx.compose.ui.graphics.SolidColor(c.surface)
+    val rim = Brush.linearGradient(
+        listOf(MaterialTheme.colorScheme.outlineVariant, MaterialTheme.colorScheme.primary.copy(alpha = 0.22f), MaterialTheme.colorScheme.outline),
+    )
     Row(
         modifier
             .fillMaxWidth()
             .height(52.dp)
-            .clip(RoundedCornerShape(26.dp))
-            .background(c.surface)
+            .shadow(if (zxGlass) 10.dp else 0.dp, shape, clip = false, ambientColor = Color.Black.copy(alpha = 0.24f))
+            .clip(shape)
+            .background(fill, shape)
+            .then(if (zxGlass) Modifier.border(1.dp, rim, shape) else Modifier)
             .padding(start = 18.dp, end = 6.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Icon(painterResource(Res.drawable.ic_search), contentDescription = null, tint = c.muted, modifier = Modifier.size(22.dp))
+        Icon(painterResource(Res.drawable.ic_search), contentDescription = null, tint = if (zxGlass) MaterialTheme.colorScheme.onSurfaceVariant else c.muted, modifier = Modifier.size(22.dp))
         Spacer(Modifier.width(12.dp))
         Box(Modifier.weight(1f), contentAlignment = Alignment.CenterStart) {
-            if (value.isEmpty()) Text(placeholder, style = style, color = c.muted, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            if (value.isEmpty()) Text(placeholder, style = style, color = if (zxGlass) MaterialTheme.colorScheme.onSurfaceVariant else c.muted, maxLines = 1, overflow = TextOverflow.Ellipsis)
             BasicTextField(
                 value = value,
                 onValueChange = onValueChange,
                 singleLine = true,
                 textStyle = style,
-                cursorBrush = SolidColor(c.ink),
-                modifier = Modifier.fillMaxWidth().semantics { contentDescription = placeholder },
+                cursorBrush = SolidColor(if (zxGlass) MaterialTheme.colorScheme.primary else c.lime),
+                modifier = Modifier.fillMaxWidth(),
             )
         }
         if (value.isNotEmpty()) {
             BentoIconButton(
-                Res.drawable.ic_close,
-                stringResource(Res.string.action_clear),
-                { onValueChange("") },
+                icon = Res.drawable.ic_close,
+                label = stringResource(Res.string.action_clear),
+                onClick = { onValueChange("") },
+                size = 40.dp,
                 container = Color.Transparent,
                 content = c.muted,
-                size = 40.dp,
             )
-        } else {
-            Spacer(Modifier.width(12.dp))
         }
     }
 }
@@ -473,29 +527,44 @@ fun BentoChip(
     trailing: String? = null,
 ) {
     val c = Bento.colors
-    val shape = BentoShapes.chip()
+    val zxGlass = LocalAppDesign.current == AppDesign.Zx
+    val shape = if (zxGlass) RoundedCornerShape(8.dp, 14.dp, 8.dp, 14.dp) else BentoShapes.chip()
     val bg = if (selected) c.lime else Color.Transparent
-    val fg = if (selected) c.onLime else c.ink
+    val fg = if (zxGlass) if (selected) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurface else if (selected) c.onLime else c.ink
+    val chipFill = when {
+        zxGlass && selected -> androidx.compose.ui.graphics.SolidColor(MaterialTheme.colorScheme.primary)
+        zxGlass -> androidx.compose.ui.graphics.SolidColor(MaterialTheme.colorScheme.surfaceContainerHigh)
+        else -> androidx.compose.ui.graphics.SolidColor(bg)
+    }
+    val chipRim = Brush.linearGradient(
+        listOf(
+            MaterialTheme.colorScheme.outlineVariant,
+            MaterialTheme.colorScheme.primary.copy(alpha = 0.22f),
+            MaterialTheme.colorScheme.outline,
+        ),
+    )
+    val source = remember { MutableInteractionSource() }
     Row(
         modifier
-            .heightIn(min = 40.dp)
+            .heightIn(min = if (zxGlass) 48.dp else 40.dp)
+             .shadow(if (zxGlass) 1.dp else 0.dp, shape, clip = false, ambientColor = Color.Black.copy(alpha = 0.10f))
             .clip(shape)
-            .background(bg)
-            .then(if (selected) Modifier else Modifier.border(1.dp, c.line, shape))
+            .background(chipFill, shape)
+            .then(if (selected && !zxGlass) Modifier else Modifier.border(1.dp, if (zxGlass) chipRim else androidx.compose.ui.graphics.SolidColor(c.line), shape))
             .combinedClickable(
-                interactionSource = remember { MutableInteractionSource() },
-                indication = ripple(color = fg),
-                role = Role.Tab,
+                interactionSource = source,
+                indication = ripple(color = if (zxGlass) MaterialTheme.colorScheme.primary else fg),
+                role = Role.Button,
                 onLongClick = onLongClick,
                 onClick = onClick,
             )
-            .padding(horizontal = 14.dp, vertical = 8.dp),
+            .padding(horizontal = 14.dp, vertical = 10.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(6.dp),
     ) {
         Text(
             label,
-            style = MaterialTheme.typography.labelLarge.copy(fontSize = 14.sp, fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium),
+            style = MaterialTheme.typography.labelLarge.copy(fontWeight = if (selected) FontWeight.Bold else FontWeight.SemiBold),
             color = fg,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
@@ -503,8 +572,8 @@ fun BentoChip(
         if (trailing != null) {
             Text(
                 trailing,
-                style = BentoType.number(13.sp),
-                color = fg.copy(alpha = 0.7f),
+                style = MaterialTheme.typography.labelMedium,
+                color = if (zxGlass) MaterialTheme.colorScheme.onSurfaceVariant else c.muted,
                 maxLines = 1,
             )
         }
@@ -515,17 +584,16 @@ fun BentoChip(
 fun BentoPill(text: String, container: Color, content: Color, modifier: Modifier = Modifier, dot: Color? = null, numeric: Boolean = false) {
     Row(
         modifier
-            .height(30.dp)
-            .clip(RoundedCornerShape(15.dp))
+            .clip(RoundedCornerShape(50))
             .background(container)
-            .padding(horizontal = 12.dp),
+            .padding(horizontal = 10.dp, vertical = 5.dp),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(7.dp),
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
     ) {
-        if (dot != null) Box(Modifier.size(8.dp).clip(CircleShape).background(dot))
+        if (dot != null) Box(Modifier.size(7.dp).clip(CircleShape).background(dot))
         Text(
-            if (numeric) dev.cluvex.zedsecure.ui.format.ltrIsolate(text) else text,
-            style = if (numeric) BentoType.number(13.sp) else MaterialTheme.typography.labelLarge.copy(fontSize = 13.sp, fontWeight = FontWeight.SemiBold),
+            text,
+            style = if (numeric) BentoType.number(12.sp) else MaterialTheme.typography.labelMedium,
             color = content,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,

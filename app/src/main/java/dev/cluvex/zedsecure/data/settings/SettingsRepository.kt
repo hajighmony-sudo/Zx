@@ -50,8 +50,18 @@ class SettingsRepository(context: Context) {
         if (!prefs.getBoolean(KEY_BENTO_INTRO, false)) {
             val edit = prefs.edit()
             val stored = prefs.getString("app_design", null)
-            if (stored == null || stored == "Pixel" || stored == "Portal") edit.putString("app_design", AppDesign.Bento.name)
+            if (stored == null) edit.putString("app_design", AppDesign.Zx.name)
+            else if (stored == "Pixel" || stored == "Portal") edit.putString("app_design", AppDesign.Bento.name)
             edit.putBoolean(KEY_BENTO_INTRO, true).apply()
+        }
+
+        // Migrate the old first-install Bento default to ZX once.
+        if (!prefs.getBoolean(KEY_ZX_DEFAULT_INTRO, false)) {
+            val edit = prefs.edit()
+            if (prefs.getString("app_design", null) == AppDesign.Bento.name) {
+                edit.putString("app_design", AppDesign.Zx.name)
+            }
+            edit.putBoolean(KEY_ZX_DEFAULT_INTRO, true).apply()
         }
         return AppSettings(
 
@@ -61,6 +71,7 @@ class SettingsRepository(context: Context) {
             colorStyle = prefs.enum("color_style", d.colorStyle),
             colorContrast = prefs.enum("color_contrast", d.colorContrast),
             appDesign = prefs.enum("app_design", d.appDesign),
+            launcherIcon = prefs.getString("launcher_icon", d.launcherIcon) ?: d.launcherIcon,
             zxAnim = prefs.enum("zx_anim", d.zxAnim),
             zxPs = prefs.getString("zx_ps_prefs", null)
                 ?.let { runCatching { aiJson.decodeFromString(ZxPsPrefs.serializer(), it) }.getOrNull() }
@@ -276,6 +287,11 @@ class SettingsRepository(context: Context) {
             detectServerLocation = prefs.getBoolean("detect_server_location", d.detectServerLocation),
             localProxyAuth = prefs.getBoolean("local_proxy_auth", d.localProxyAuth),
             reconnectOnNetworkChange = prefs.getBoolean("reconnect_on_network_change", d.reconnectOnNetworkChange),
+            flashConnectionSignals = prefs.getBoolean("flash_connection_signals", d.flashConnectionSignals),
+            flashConnectFirstOnMs = prefs.getInt("flash_connect_first_ms", d.flashConnectFirstOnMs).coerceIn(100, 5000),
+            flashConnectSecondOnMs = prefs.getInt("flash_connect_second_ms", d.flashConnectSecondOnMs).coerceIn(100, 10000),
+            flashDisconnectBlinkCount = prefs.getInt("flash_disconnect_blinks", d.flashDisconnectBlinkCount).coerceIn(1, 10),
+            flashDisconnectIntervalMs = prefs.getInt("flash_disconnect_interval_ms", d.flashDisconnectIntervalMs).coerceIn(50, 1000),
 
             ai = prefs.getString("ai_settings", null)
                 ?.let { runCatching { aiJson.decodeFromString(AiSettings.serializer(), it) }.getOrNull() }
@@ -297,6 +313,7 @@ class SettingsRepository(context: Context) {
             putString("color_style", s.colorStyle.name)
             putString("color_contrast", s.colorContrast.name)
             putString("app_design", s.appDesign.name)
+            putString("launcher_icon", s.launcherIcon)
             putString("zx_anim", s.zxAnim.name)
             putString("zx_ps_prefs", aiJson.encodeToString(ZxPsPrefs.serializer(), s.zxPs))
             putString("ghost_settings", aiJson.encodeToString(GhostSettings.serializer(), s.ghost))
@@ -506,6 +523,11 @@ class SettingsRepository(context: Context) {
             putBoolean("detect_server_location", s.detectServerLocation)
             putBoolean("local_proxy_auth", s.localProxyAuth)
             putBoolean("reconnect_on_network_change", s.reconnectOnNetworkChange)
+            putBoolean("flash_connection_signals", s.flashConnectionSignals)
+            putInt("flash_connect_first_ms", s.flashConnectFirstOnMs.coerceIn(100, 5000))
+            putInt("flash_connect_second_ms", s.flashConnectSecondOnMs.coerceIn(100, 10000))
+            putInt("flash_disconnect_blinks", s.flashDisconnectBlinkCount.coerceIn(1, 10))
+            putInt("flash_disconnect_interval_ms", s.flashDisconnectIntervalMs.coerceIn(50, 1000))
             putString("ai_settings", aiJson.encodeToString(AiSettings.serializer(), s.ai))
         }.apply()
     }
@@ -534,6 +556,7 @@ class SettingsRepository(context: Context) {
         private const val PREFS_NAME = "zed_settings"
         private const val KEY_ROUTING_DEFAULTS_MIGRATED = "routing_defaults_migrated"
         private const val KEY_BENTO_INTRO = "bento_design_intro"
+        private const val KEY_ZX_DEFAULT_INTRO = "zx_default_design_v1"
         private const val LEGACY_RENDEZVOUS = "amp"
         private const val LEGACY_DIRECT_DNS = "223.5.5.5"
 

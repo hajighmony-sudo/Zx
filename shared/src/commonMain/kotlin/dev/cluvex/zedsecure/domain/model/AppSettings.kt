@@ -129,7 +129,7 @@ data class GhostSettings(
     val enabled: Boolean = false,
     /** DNS-based adult-content filtering and SafeSearch enforcement while the VPN is active. */
     val adultContentProtectionEnabled: Boolean = false,
-    /** Extra hosts the user wants blocked by the anti-porn filter, one per line. */
+    /** Extra hostnames or full URLs the user wants blocked by content protection. */
     val adultExtraDomains: String = "",
     val autoMode: Boolean = false,
 
@@ -203,7 +203,8 @@ data class AppSettings(
     val customServerActiveColor: Long? = null,
     val customConfigCardColor: Long? = null,
     val customConfigCardTextColor: Long? = null,
-    val appDesign: AppDesign = AppDesign.Bento,
+    val appDesign: AppDesign = AppDesign.Zx,
+    val launcherIcon: String = "zx_original",
     val zxAnim: ZxAnim = ZxAnim.Auto,
     val zxPs: ZxPsPrefs = ZxPsPrefs(),
     val bento: BentoPrefs = BentoPrefs(),
@@ -381,6 +382,12 @@ data class AppSettings(
     val torFakeSniHosts: String = "",
     val detectServerLocation: Boolean = false,
     val localProxyAuth: Boolean = true,
+    /** Flash LED feedback after verified tunnel traffic and on user-initiated disconnect. */
+    val flashConnectionSignals: Boolean = true,
+    val flashConnectFirstOnMs: Int = 500,
+    val flashConnectSecondOnMs: Int = 2500,
+    val flashDisconnectBlinkCount: Int = 3,
+    val flashDisconnectIntervalMs: Int = 140,
     val reconnectOnNetworkChange: Boolean = true,
     val ghost: GhostSettings = GhostSettings(),
 ) {

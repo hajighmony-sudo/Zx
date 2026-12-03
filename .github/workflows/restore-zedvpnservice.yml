@@ -1,0 +1,27 @@
+name: recovery-guard
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - 'tools/recovery/**'
+jobs:
+  guard:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: GP
+          fetch-depth: 1
+      - name: Reject destructive recovery scripts
+        shell: bash
+        run: |
+          set -euo pipefail
+          if grep -nE 'git[[:space:]]+checkout.*ZedVpnService|sed[[:space:]]+-i|git[[:space:]]+(add|commit|push)' tools/recovery/*.sh; then
+            echo "Unsafe source-rewriting command found in recovery scripts." >&2
+            exit 1
+          fi
+          echo "Recovery scripts are non-destructive."
+      - name: Confirm VPN service source is present
+        run: test -s app/src/main/java/dev/cluvex/zedsecure/core/ZedVpnService.kt

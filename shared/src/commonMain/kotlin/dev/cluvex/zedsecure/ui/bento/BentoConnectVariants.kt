@@ -2,6 +2,8 @@
 
 package dev.cluvex.zedsecure.ui.bento
 
+import dev.cluvex.zedsecure.domain.model.AppDesign
+import dev.cluvex.zedsecure.ui.theme.LocalAppDesign
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.LinearEasing
@@ -15,6 +17,7 @@ import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
@@ -48,8 +51,11 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
@@ -136,12 +142,34 @@ fun BentoConnectMorph(
     val pressed by source.collectIsPressedAsState()
     val squash by animateFloatAsState(if (pressed) 0.94f else 1f, spring(dampingRatio = 0.5f), label = "morph-press")
     val label = stateLabel(state)
+    val zxGlass = LocalAppDesign.current == AppDesign.Zx
+    val morphShape = BentoShapes.block()
+    val morphFill = if (zxGlass) {
+        Brush.linearGradient(
+            listOf(
+                container.copy(alpha = 0.88f),
+                MaterialTheme.colorScheme.surfaceContainer.copy(alpha = 0.72f),
+                container.copy(alpha = 0.80f),
+            ),
+        )
+    } else {
+        androidx.compose.ui.graphics.SolidColor(container)
+    }
+    val morphBorder = Brush.linearGradient(
+        listOf(
+            Color.White.copy(alpha = 0.55f),
+            MaterialTheme.colorScheme.primary.copy(alpha = 0.45f),
+            MaterialTheme.colorScheme.tertiary.copy(alpha = 0.32f),
+        ),
+    )
     Row(
         modifier
             .fillMaxWidth()
             .height(112.dp)
-            .clip(BentoShapes.block())
-            .background(container)
+            .then(if (zxGlass) Modifier.shadow(16.dp, morphShape, clip = false, ambientColor = Color.Black.copy(alpha = 0.26f), spotColor = c.lime.copy(alpha = 0.18f)) else Modifier)
+            .clip(morphShape)
+            .background(morphFill, morphShape)
+            .then(if (zxGlass) Modifier.border(1.1.dp, morphBorder, morphShape) else Modifier)
             .semantics { stateDescription = label }
             .clickable(source, ripple(color = ink), enabled = state != ConnectionState.Disconnecting, role = Role.Button, onClickLabel = actionLabel(state)) {
                 haptics.performHapticFeedback(HapticFeedbackType.LongPress)
@@ -402,6 +430,26 @@ fun BentoConnectTile(
     val pressed by source.collectIsPressedAsState()
     val squash by animateFloatAsState(if (pressed) 0.97f else 1f, spring(dampingRatio = 0.55f), label = "tile-press")
     val label = stateLabel(state)
+    val zxGlass = LocalAppDesign.current == AppDesign.Zx
+    val tileShape = BentoShapes.tile(true)
+    val tileFill = if (zxGlass) {
+        Brush.linearGradient(
+            listOf(
+                container.copy(alpha = 0.92f),
+                MaterialTheme.colorScheme.tertiary.copy(alpha = 0.40f),
+                container.copy(alpha = 0.85f),
+            ),
+        )
+    } else {
+        androidx.compose.ui.graphics.SolidColor(container)
+    }
+    val tileBorder = Brush.linearGradient(
+        listOf(
+            Color.White.copy(alpha = 0.55f),
+            MaterialTheme.colorScheme.primary.copy(alpha = 0.42f),
+            MaterialTheme.colorScheme.tertiary.copy(alpha = 0.30f),
+        ),
+    )
     Box(
         modifier
             .fillMaxWidth()
@@ -410,8 +458,10 @@ fun BentoConnectTile(
                 scaleX = squash
                 scaleY = squash
             }
-            .clip(BentoShapes.tile(true))
-            .background(container)
+            .then(if (zxGlass) Modifier.shadow(18.dp, tileShape, clip = false, ambientColor = Color.Black.copy(alpha = 0.28f), spotColor = container.copy(alpha = 0.22f)) else Modifier)
+            .clip(tileShape)
+            .background(tileFill, tileShape)
+            .then(if (zxGlass) Modifier.border(1.15.dp, tileBorder, tileShape) else Modifier)
             .bentoMotif(MaterialShapes.Flower, ink, 190.dp, 18f, enabled = Bento.prefs.motifs, alpha = 0.09f)
             .semantics { stateDescription = label }
             .clickable(source, ripple(color = ink), enabled = state != ConnectionState.Disconnecting, role = Role.Button, onClickLabel = actionLabel(state)) {
@@ -432,25 +482,22 @@ fun BentoConnectTile(
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
+                Text(
+                    serverName ?: tapHint(state),
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = ink.copy(alpha = 0.78f),
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                )
             }
         }
-        Text(
-            if (connected || state.busy) tapHint(state) else serverName ?: tapHint(state),
-            style = MaterialTheme.typography.bodyMedium,
-            color = ink.copy(alpha = 0.8f),
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-            modifier = Modifier.align(Alignment.BottomStart).padding(end = 72.dp),
-        )
-        MorphingBlob(
-            progress = morph,
-            brush = SolidColor(badge),
-            startShape = MaterialShapes.Clover4Leaf,
-            endShape = MaterialShapes.Cookie6Sided,
-            modifier = Modifier
-                .align(Alignment.TopEnd)
+        Box(
+            Modifier
+                .align(Alignment.CenterEnd)
                 .size(64.dp)
-                .graphicsLayer { rotationZ = turn },
+                .clip(CircleShape)
+                .background(badge),
+            contentAlignment = Alignment.Center,
         ) {
             Box(Modifier.graphicsLayer { rotationZ = -turn }) { PowerGlyph(badgeInk, 26.dp) }
         }

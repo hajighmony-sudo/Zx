@@ -151,8 +151,9 @@ fun ServersScreen(
     val scope = rememberCoroutineScope()
     val entranceStart = remember { System.currentTimeMillis() }
     val design = dev.cluvex.zedsecure.ui.theme.LocalAppDesign.current
+    val zxFuture = design == dev.cluvex.zedsecure.domain.model.AppDesign.Zx
     val bento = design == dev.cluvex.zedsecure.domain.model.AppDesign.Bento
-    val springIn = !reduceMotion && (design == dev.cluvex.zedsecure.domain.model.AppDesign.Pixel || design == dev.cluvex.zedsecure.domain.model.AppDesign.ZxPs || bento)
+    val springIn = !reduceMotion && (design == dev.cluvex.zedsecure.domain.model.AppDesign.Pixel || design == dev.cluvex.zedsecure.domain.model.AppDesign.ZxPs || design == dev.cluvex.zedsecure.domain.model.AppDesign.Zx || bento)
     var query by rememberSaveable { mutableStateOf("") }
     val lockedCannotShare = stringResource(Res.string.locked_cannot_share)
 
@@ -350,6 +351,7 @@ fun ServersScreen(
     var showWarp by remember { mutableStateOf(false) }
     var showAether by remember { mutableStateOf(false) }
     var showAetherSmart by remember { mutableStateOf(false) }
+    var showAetherSmart2 by remember { mutableStateOf(false) }
 
     val servers = profiles.filterNot { it.isLocked }
 
@@ -624,7 +626,91 @@ fun ServersScreen(
     Box(modifier.fillMaxSize()) {
         Column(Modifier.fillMaxSize().padding(top = contentPadding.calculateTopPadding())) {
             Spacer(Modifier.height(8.dp))
-            if (bento) {
+            if (zxFuture) {
+                Row(
+                    Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Box {
+                        ZxServerActionButton(
+                            if (testing) Res.drawable.ic_close else Res.drawable.ic_speed,
+                            stringResource(if (testing) Res.string.ping_stop else Res.string.ping_test),
+                            { if (testing) PingCoordinator.cancel() else pingMenu = true },
+                            modifier = Modifier.tourTarget(TourTargets.SERVERS_PING),
+                        )
+                        DropdownMenu(
+                            expanded = pingMenu,
+                            onDismissRequest = { pingMenu = false },
+                            shape = MaterialTheme.shapes.largeIncreased,
+                        ) { pingMenuItems() }
+                    }
+                    if (openSubscription != null) {
+                        if (updatingSubId == openSubscription.id) {
+                            Box(Modifier.size(46.dp), contentAlignment = Alignment.Center) {
+                                CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp)
+                            }
+                        } else {
+                            ZxServerActionButton(
+                                Res.drawable.ic_sync,
+                                stringResource(Res.string.subs_update),
+                                { updateSubscription(openSubscription) },
+                                enabled = updatingSubId == null,
+                            )
+                        }
+                    } else {
+                        ZxServerActionButton(
+                            Res.drawable.ic_info,
+                            stringResource(Res.string.real_delay_note_title),
+                            { showRealDelayNote = true },
+                        )
+                    }
+                    ZxServerActionButton(
+                        Res.drawable.ic_add_link,
+                        stringResource(Res.string.subs_title),
+                        { showSubs = true },
+                        modifier = Modifier.tourTarget(TourTargets.SERVERS_SUBS),
+                    )
+                    Box {
+                        ZxServerActionButton(
+                            Res.drawable.ic_more_vert,
+                            stringResource(Res.string.servers_actions),
+                            { overflowOpen = true },
+                            modifier = Modifier.tourTarget(TourTargets.SERVERS_MORE),
+                        )
+                        DropdownMenu(
+                            expanded = overflowOpen,
+                            onDismissRequest = { overflowOpen = false },
+                            shape = MaterialTheme.shapes.largeIncreased,
+                        ) { overflowItems() }
+                    }
+                    ZxServerActionButton(
+                        Res.drawable.ic_edit,
+                        stringResource(Res.string.servers_add_manual),
+                        { showManual = true },
+                    )
+                    Spacer(Modifier.weight(1f))
+                    androidx.compose.material3.Button(
+                        onClick = { showAddSheet = true },
+                        modifier = Modifier.tourTarget(TourTargets.SERVERS_ADD),
+                        shape = RoundedCornerShape(10.dp, 18.dp, 10.dp, 18.dp),
+                    ) {
+                        Icon(painterResource(Res.drawable.ic_add), null)
+                        Spacer(Modifier.width(7.dp))
+                        Text(stringResource(Res.string.servers_add))
+                    }
+                }
+                if (servers.isNotEmpty()) {
+                    androidx.compose.material3.OutlinedTextField(
+                        value = query,
+                        onValueChange = { query = it },
+                        placeholder = { Text(stringResource(Res.string.bento_search_servers)) },
+                        singleLine = true,
+                        shape = RoundedCornerShape(10.dp, 18.dp, 10.dp, 18.dp),
+                        modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 5.dp),
+                    )
+                }
+            } else if (bento) {
                 dev.cluvex.zedsecure.ui.bento.BentoTopBar(title = stringResource(Res.string.nav_servers)) {
                     Box {
                         if (testing) {
@@ -1396,6 +1482,10 @@ fun ServersScreen(
                 showAddSheet = false
                 showAetherSmart = true
             },
+            onAetherSmart2 = {
+                showAddSheet = false
+                showAetherSmart2 = true
+            },
             onSniSpoof = {
                 showAddSheet = false
                 showSniSpoof = true
@@ -1441,6 +1531,20 @@ fun ServersScreen(
             onCustomize = {
                 showAetherSmart = false
                 showAether = true
+            },
+        )
+    }
+
+    if (showAetherSmart2) {
+        AetherSmart2Dialog(
+            onDismiss = { showAetherSmart2 = false },
+            onCreate = { profile ->
+                showAetherSmart2 = false
+                val created = repository.addAetherSmart2(profile, profile.profileName)
+                check(created.protocol == "AETHER2") { "Smart 2 must create an Aether Smart 2 profile" }
+                repository.setActive(created.id)
+                toastRes(Res.string.aether_smart2_done)
+                onServerActivated()
             },
         )
     }
@@ -2137,7 +2241,7 @@ private fun GroupTab(
     onClick: () -> Unit,
     onMenu: (() -> Unit)? = null,
 ) {
-    if (dev.cluvex.zedsecure.ui.bento.Bento.active) {
+    if (dev.cluvex.zedsecure.ui.theme.LocalAppDesign.current == dev.cluvex.zedsecure.domain.model.AppDesign.Bento) {
         dev.cluvex.zedsecure.ui.bento.BentoChip(
             label = label,
             selected = selected,
@@ -2393,6 +2497,7 @@ private fun AddServerSheet(
     onWarp: () -> Unit,
     onAether: () -> Unit,
     onAetherSmart: () -> Unit,
+    onAetherSmart2: () -> Unit,
     onSniSpoof: () -> Unit,
     onProxyChain: () -> Unit,
     onCrossChain: () -> Unit,
@@ -2445,6 +2550,7 @@ private fun AddServerSheet(
             Option(Res.drawable.ic_speed, Res.string.ssh_add_title, onSsh)
             Option(Res.drawable.ic_public, Res.string.warp_add_title, onWarp, free = true)
             Option(Res.drawable.ic_bolt, Res.string.aether_smart_title, onAetherSmart, free = true)
+            Option(Res.drawable.ic_bolt, Res.string.aether_smart2_title, onAetherSmart2, free = true)
             OptionText(Res.drawable.ic_public, "Aether · WARP engine", onAether)
             if (LocalPlatform.current.supportsSniSpoof) Option(Res.drawable.ic_bolt, Res.string.snispoof_add_title, onSniSpoof)
 
@@ -2876,6 +2982,8 @@ private fun AetherSmartDialog(
     var network by remember { mutableStateOf<dev.cluvex.zedsecure.platform.NetworkKind?>(null) }
     var edgeMs by remember { mutableStateOf<Int?>(null) }
     var apiMs by remember { mutableStateOf<Int?>(null) }
+    var pingMs by remember { mutableStateOf<Int?>(null) }
+    var linkQuality by remember { mutableStateOf<dev.cluvex.zedsecure.platform.LinkQuality?>(null) }
     var udpReachable by remember { mutableStateOf<Boolean?>(null) }
     var tlsSniReachable by remember { mutableStateOf<Boolean?>(null) }
     var tcp443Reachable by remember { mutableStateOf<Boolean?>(null) }
@@ -2889,10 +2997,15 @@ private fun AetherSmartDialog(
     var probed by remember { mutableStateOf(false) }
     var goal by remember { mutableStateOf(dev.cluvex.zedsecure.domain.config.AetherSmartGoal.Auto) }
     var edgeJitter by remember { mutableStateOf<Int?>(null) }
+    var apiJitter by remember { mutableStateOf<Int?>(null) }
+    var edgeLossPercent by remember { mutableStateOf<Int?>(null) }
+    var apiLossPercent by remember { mutableStateOf<Int?>(null) }
     var scanNonce by remember { mutableStateOf(0) }
     var lastInput by remember { mutableStateOf<dev.cluvex.zedsecure.domain.config.AetherSmartInput?>(null) }
     LaunchedEffect(scanNonce) {
         profile = null; probed = false; ipv6 = null; edgeMs = null; apiMs = null
+        pingMs = null; linkQuality = null
+        edgeJitter = null; apiJitter = null; edgeLossPercent = null; apiLossPercent = null
         udpReachable = null; tlsSniReachable = null
         tcp443Reachable = null; dnsSystemMatchesDoh = null
         publicIp = null; isp = null; asn = null
@@ -2908,6 +3021,9 @@ private fun AetherSmartDialog(
         edgeMs = probe.edgeMs
         apiMs = probe.apiMs
         edgeJitter = probe.edgeJitterMs
+        apiJitter = probe.apiJitterMs
+        edgeLossPercent = probe.edgeLossPercent
+        apiLossPercent = probe.apiLossPercent
         udpReachable = probe.udpReachable
         tlsSniReachable = probe.tlsSniReachable
         tcp443Reachable = probe.tcp443Reachable
@@ -2917,9 +3033,11 @@ private fun AetherSmartDialog(
         asn = probe.asn
         ooniAnomalyPercent = probe.ooniAnomalyPercent
         ooniSamples = probe.ooniSamples
-        probed = true
         val info = infoJob.await()
         ipv6 = !info?.ipv6.isNullOrBlank()
+        pingMs = info?.pingMs
+        val link = dev.cluvex.zedsecure.platform.detectLinkQuality()
+        linkQuality = link
         val input = dev.cluvex.zedsecure.domain.config.AetherSmartInput(
             network = kind,
             hasIpv6 = ipv6 == true,
@@ -2928,8 +3046,10 @@ private fun AetherSmartDialog(
             edgeReachable = probe.edgeMs != null,
             edgeMs = probe.edgeMs,
             apiReachable = probe.apiMs != null,
+            apiMs = probe.apiMs,
             edgeJitterMs = probe.edgeJitterMs,
-            link = dev.cluvex.zedsecure.platform.detectLinkQuality(),
+            apiJitterMs = probe.apiJitterMs,
+            link = link,
             edgeLossPercent = probe.edgeLossPercent,
             apiLossPercent = probe.apiLossPercent,
             udpReachable = probe.udpReachable,
@@ -2940,6 +3060,7 @@ private fun AetherSmartDialog(
         )
         lastInput = input
         profile = dev.cluvex.zedsecure.domain.config.AetherSmartConfig.build(input.copy(goal = goal))
+        probed = true
     }
     LaunchedEffect(goal) {
         lastInput?.let { profile = dev.cluvex.zedsecure.domain.config.AetherSmartConfig.build(it.copy(goal = goal)) }
@@ -2965,14 +3086,32 @@ private fun AetherSmartDialog(
                     LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
                 }
                 SmartStepRow(stringResource(Res.string.aether_smart_step_net), network != null, true, netLabel)
+                SmartStepRow("Network RTT", probed, pingMs != null, pingMs?.let { "$it ms" } ?: naText)
+                val linkSummary = linkQuality?.let { link -> buildList {
+                    link.generation?.let { add(it) }
+                    if (link.downKbps > 0) add("↓ " + link.downKbps + " kbps")
+                    if (link.upKbps > 0) add("↑ " + link.upKbps + " kbps")
+                    link.signalDbm?.let { add(it.toString() + " dBm") }
+                    add(if (link.metered) "metered" else "unmetered")
+                    add(if (link.validated) "validated" else "not validated")
+                }.joinToString(" · ") } ?: naText
+                SmartStepRow("Physical link estimate", probed, linkQuality?.validated != false, linkSummary)
                 SmartStepRow(
                     stringResource(Res.string.aether_smart_step_edge), probed, edgeMs != null,
                     if (edgeMs != null) "$edgeMs ms" else blockedText,
                 )
+                SmartStepRow("Edge jitter", probed, edgeJitter == null || edgeJitter!! < 180,
+                    edgeJitter?.let { "$it ms" } ?: naText)
+                SmartStepRow("Edge loss", probed, edgeLossPercent != null && edgeLossPercent!! < 34,
+                    edgeLossPercent?.let { "$it%" } ?: naText)
                 SmartStepRow(
                     stringResource(Res.string.aether_smart_step_api), probed, apiMs != null,
-                    if (apiMs != null) okText else blockedText,
+                    if (apiMs != null) "$apiMs ms" else blockedText,
                 )
+                SmartStepRow("API jitter", probed, apiJitter == null || apiJitter!! < 240,
+                    apiJitter?.let { "$it ms" } ?: naText)
+                SmartStepRow("API loss", probed, apiLossPercent != null && apiLossPercent!! < 34,
+                    apiLossPercent?.let { "$it%" } ?: naText)
                 SmartStepRow("UDP / DNS", probed, udpReachable == true,
                     when (udpReachable) { true -> okText; false -> blockedText; null -> naText })
                 SmartStepRow("TCP / 443", probed, tcp443Reachable == true,
@@ -2992,6 +3131,9 @@ private fun AetherSmartDialog(
                 }
                 val filteringSignals = buildList {
                     if (dnsSystemMatchesDoh == false) add("Potential DNS manipulation")
+                    if ((apiMs ?: 0) >= 900) add("WARP API latency elevated: ${apiMs} ms")
+                    if ((apiJitter ?: 0) >= 240) add("WARP API latency is unstable: ${apiJitter} ms jitter")
+                    if ((edgeJitter ?: 0) >= 180) add("Edge latency is unstable: ${edgeJitter} ms jitter")
                     if (tcp443Reachable == false) add("TCP/443 unreachable")
                     if (tcp443Reachable == true && tlsSniReachable == false) add("Possible TLS/SNI interference")
                     if (udpReachable == false) add("UDP/53 unavailable (not a QUIC test)")
@@ -3011,22 +3153,31 @@ private fun AetherSmartDialog(
                 )
                 val p = profile
                 if (p != null) {
-                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        androidx.compose.material3.FilterChip(
-                            selected = goal == dev.cluvex.zedsecure.domain.config.AetherSmartGoal.Auto,
-                            onClick = { goal = dev.cluvex.zedsecure.domain.config.AetherSmartGoal.Auto },
-                            label = { Text(stringResource(Res.string.aether_smart_goal_auto)) },
-                        )
-                        androidx.compose.material3.FilterChip(
-                            selected = goal == dev.cluvex.zedsecure.domain.config.AetherSmartGoal.Speed,
-                            onClick = { goal = dev.cluvex.zedsecure.domain.config.AetherSmartGoal.Speed },
-                            label = { Text(stringResource(Res.string.aether_smart_goal_speed)) },
-                        )
-                        androidx.compose.material3.FilterChip(
-                            selected = goal == dev.cluvex.zedsecure.domain.config.AetherSmartGoal.Stealth,
-                            onClick = { goal = dev.cluvex.zedsecure.domain.config.AetherSmartGoal.Stealth },
-                            label = { Text(stringResource(Res.string.aether_smart_goal_stealth)) },
-                        )
+                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            androidx.compose.material3.FilterChip(
+                                selected = goal == dev.cluvex.zedsecure.domain.config.AetherSmartGoal.Auto,
+                                onClick = { goal = dev.cluvex.zedsecure.domain.config.AetherSmartGoal.Auto },
+                                label = { Text(stringResource(Res.string.aether_smart_goal_auto)) },
+                            )
+                            androidx.compose.material3.FilterChip(
+                                selected = goal == dev.cluvex.zedsecure.domain.config.AetherSmartGoal.Speed,
+                                onClick = { goal = dev.cluvex.zedsecure.domain.config.AetherSmartGoal.Speed },
+                                label = { Text(stringResource(Res.string.aether_smart_goal_speed)) },
+                            )
+                        }
+                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            androidx.compose.material3.FilterChip(
+                                selected = goal == dev.cluvex.zedsecure.domain.config.AetherSmartGoal.Stability,
+                                onClick = { goal = dev.cluvex.zedsecure.domain.config.AetherSmartGoal.Stability },
+                                label = { Text(stringResource(Res.string.aether_smart_goal_stability)) },
+                            )
+                            androidx.compose.material3.FilterChip(
+                                selected = goal == dev.cluvex.zedsecure.domain.config.AetherSmartGoal.Stealth,
+                                onClick = { goal = dev.cluvex.zedsecure.domain.config.AetherSmartGoal.Stealth },
+                                label = { Text(stringResource(Res.string.aether_smart_goal_stealth)) },
+                            )
+                        }
                     }
                     Surface(
                         shape = MaterialTheme.shapes.large,
@@ -3124,5 +3275,28 @@ private fun SmartChip(text: String) {
             Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
             style = MaterialTheme.typography.labelSmall,
         )
+    }
+}
+
+@Composable
+private fun ZxServerActionButton(
+    icon: org.jetbrains.compose.resources.DrawableResource,
+    label: String,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    enabled: Boolean = true,
+) {
+    androidx.compose.material3.Surface(
+        onClick = onClick,
+        enabled = enabled,
+        modifier = modifier.size(44.dp),
+        shape = RoundedCornerShape(10.dp, 16.dp, 10.dp, 16.dp),
+        color = MaterialTheme.colorScheme.surfaceContainerHigh,
+        contentColor = MaterialTheme.colorScheme.onSurface,
+        border = androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+    ) {
+        Box(contentAlignment = Alignment.Center) {
+            Icon(painterResource(icon), contentDescription = label, modifier = Modifier.size(20.dp))
+        }
     }
 }

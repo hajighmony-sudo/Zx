@@ -56,6 +56,9 @@ import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.decodeFromJsonElement
+import kotlinx.serialization.json.put
 
 class ProxyChainMemberMissingException(val missing: List<String>) :
     Exception("Proxy chain is missing ${missing.size} member(s): ${missing.joinToString(", ")}")
@@ -109,6 +112,11 @@ class ConfigRepository(private val store: KeyValueStore) {
     fun importText(text: String, subscriptionId: String = ""): Result<Int> = runCatching {
         val trimmed = text.trim()
         require(trimmed.isNotEmpty()) { "empty" }
+
+        dev.cluvex.zedsecure.domain.config.AetherSmart2Profile.decode(trimmed)?.let { aether2 ->
+            addAetherSmart2(aether2, aether2.profileName)
+            return@runCatching 1
+        }
 
         dev.cluvex.zedsecure.domain.config.AetherProfile.decode(trimmed)?.let { aether ->
             addAether(aether, aether.profileName)
@@ -779,7 +787,7 @@ class ConfigRepository(private val store: KeyValueStore) {
 
     private fun importZedLink(text: String): Int {
         val payload = ZedLink.parse(text)
-            ?: throw IllegalArgumentException("invalid zedsecure:// link")
+            ?: throw IllegalArgumentException("invalid ZX share link")
         val name = payload.name
         return when (val src = payload.source) {
             is ProfileSource.Psiphon -> { addPsiphon(src.settings, name); 1 }
@@ -801,7 +809,7 @@ class ConfigRepository(private val store: KeyValueStore) {
                 else addCrossChain(ids[0], ids[1], name)
                 1
             }
-            else -> throw IllegalArgumentException("unsupported zedsecure:// payload")
+            else -> throw IllegalArgumentException("unsupported ZX share-link payload")
         }
     }
 
@@ -940,6 +948,28 @@ class ConfigRepository(private val store: KeyValueStore) {
     ): VpnProfile {
         val existing = id?.let { profile(it) }
         val updated = VpnProfile.fromAether(
+            settings = settings,
+            id = existing?.id ?: newId(),
+            addedAt = existing?.addedAt ?: currentTimeMillis(),
+            name = name,
+        ).let { carryOver(existing, it) }
+        _profiles.value = if (existing != null) {
+            _profiles.value.map { if (it.id == updated.id) updated else it }
+        } else {
+            listOf(updated) + _profiles.value
+        }
+        persistProfiles()
+        if (_activeId.value == null) setActive(updated.id)
+        return updated
+    }
+
+    fun addAetherSmart2(
+        settings: dev.cluvex.zedsecure.domain.config.AetherSmart2Profile,
+        name: String = settings.profileName,
+        id: String? = null,
+    ): VpnProfile {
+        val existing = id?.let { profile(it) }
+        val updated = VpnProfile.fromAetherSmart2(
             settings = settings,
             id = existing?.id ?: newId(),
             addedAt = existing?.addedAt ?: currentTimeMillis(),
@@ -1456,63 +1486,208 @@ class ConfigRepository(private val store: KeyValueStore) {
 
     fun createLockedZsx(request: ZsxSealRequest): ByteArray = ZsxCrypto.seal(request)
 
-    fun lockedRequests(chosen: List<VpnProfile>, form: ZsxSealRequest, combine: Boolean): List<Pair<ZsxSealRequest, String>> {
-        val members = if (combine) autoMembersOf(chosen) else emptyList()
-        val group = if (members.size > 1) {
-            runCatching { XrayJsonBuilder.buildAutoSelect(members, AutoSelectTuning()).json }.getOrNull()
-        } else {
-            null
+    fun lockedRequests(
+        chosen: List<VpnProfile>,
+        form: ZsxSealRequest,
+        combine: Boolean,
+        pack: Boolean = false,
+    ): List<Pair<ZsxSealRequest, String>> {
+        require(chosen.isNotEmpty()) { "No configurations selected" }
+        require(chosen.map { it.id }.distinct().size == chosen.size) { "Duplicate configurations were selected" }
+
+        // A chain is only portable when every referenced member travels in the same .ZX pack.
+        val selectedIds = chosen.mapTo(hashSetOf()) { it.id }
+        chosen.forEach { profile ->
+            when (val source = profile.source) {
+                is ProfileSource.ProxyChain -> {
+                    val missing = source.memberIds.filterNot { it in selectedIds }
+                    require(missing.isEmpty()) {
+                        "برای اشتراک زنجیره، همه اعضای آن را هم انتخاب کنید: " + profile.name
+                    }
+                }
+                is ProfileSource.CrossChain -> require(
+                    source.innerId in selectedIds && source.outerId in selectedIds,
+                ) {
+                    "برای اشتراک زنجیره ترکیبی، هر دو کانفیگ داخلی و بیرونی را هم انتخاب کنید: " + profile.name
+                }
+                is ProfileSource.AutoSelect -> throw IllegalArgumentException(
+                    "پروفایل Auto Select به اشتراک یا گروه اصلی وابسته است و قابل انتقال مستقل نیست: " + profile.name,
+                )
+                is ProfileSource.Sealed -> throw IllegalArgumentException(
+                    "ابتدا قفل کانفیگ را در فهرست خود باز کنید: " + profile.name,
+                )
+                else -> Unit
+            }
         }
+
+        val members = if (combine && !pack) autoMembersOf(chosen) else emptyList()
+        if (combine && !pack) {
+            require(chosen.size > 1 && members.size == chosen.size) {
+                "Auto Select فقط برای کانفیگ‌های سازگار با Xray قابل ساخت است؛ برای ترکیب انواع دیگر، پک را انتخاب کنید."
+            }
+        }
+        val group = if (members.size > 1) {
+            runCatching { XrayJsonBuilder.buildAutoSelect(members, AutoSelectTuning()).json }
+                .getOrElse { throw IllegalArgumentException("ساخت Auto Select ناموفق بود: ${it.message.orEmpty()}") }
+        } else null
         if (group != null) {
             val name = form.nameEn.ifBlank { chosen.first().name }
             return listOf(form.copy(configPayload = group, nameEn = name, nameFa = name) to name)
         }
-        return chosen.mapIndexedNotNull { index, profile ->
-            val payload = profile.rawPayload() ?: return@mapIndexedNotNull null
-            val base = form.nameEn.ifBlank { profile.name }
-            val name = if (chosen.size > 1) "$base ${index + 1}" else base
-            val fileName = if (chosen.size > 1) "${index + 1}_$base" else base
+
+        // Serialize full profile objects rather than only raw URIs. This preserves DNS-only,
+        // managed tunnel, sing-box, and chain metadata which rawPayload() cannot represent.
+        if (chosen.any { it.source is ProfileSource.ProxyChain || it.source is ProfileSource.CrossChain } && !pack) {
+            throw IllegalArgumentException("برای اشتراک کانفیگ‌های زنجیره‌ای، حالت «یک فایل شامل همه کانفیگ‌ها» را فعال کنید.")
+        }
+        val entries = chosen.map { profile ->
+            profile.name to profile.lockedSharePayload()
+        }
+        if (pack && entries.size > 1) {
+            val name = form.nameEn.ifBlank { chosen.first().name }
+            val bundle = buildJsonObject {
+                put("format", "zx_locked_bundle_v1")
+                put("configs", JsonArray(entries.map { (configName, payload) ->
+                    buildJsonObject {
+                        put("name", configName)
+                        put("payload", payload)
+                    }
+                }))
+            }.toString()
+            return listOf(form.copy(configPayload = bundle, nameEn = name, nameFa = name, configCount = entries.size) to name)
+        }
+        return entries.mapIndexed { index, entry ->
+            val (profileName, payload) = entry
+            val base = form.nameEn.ifBlank { profileName }
+            val name = if (entries.size > 1) base + " " + (index + 1) else base
+            val fileName = if (entries.size > 1) (index + 1).toString() + "_" + base else base
             form.copy(configPayload = payload, nameEn = name, nameFa = name) to fileName
         }
     }
 
     fun peekLocked(bytes: ByteArray): ZsxMetadata = ZsxCrypto.peek(bytes)
 
-    fun importLocked(bytes: ByteArray, password: String?): Result<VpnProfile> = runCatching {
+    fun importLocked(bytes: ByteArray, password: String?): Result<VpnProfile> =
+        importLockedBundle(bytes, password).map { it.first() }
+
+    fun importLockedBundle(bytes: ByteArray, password: String?): Result<List<VpnProfile>> = runCatching {
         val meta = ZsxCrypto.peek(bytes)
         if (meta.isExpired) throw ZsxExpiredException()
         val payload = ZsxCrypto.open(bytes, password)
-        val resealed = ZsxCrypto.seal(
-            ZsxSealRequest(
-                configPayload = payload,
-                nameEn = meta.nameEn,
-                nameFa = meta.nameFa,
-                note = meta.note,
-                expiresAt = meta.expiresAt,
-                password = null,
-            ),
-        )
-        val name = meta.nameEn.ifBlank { meta.nameFa }.ifBlank { "Locked config" }
-        val profile = VpnProfile(
-            id = newId(),
-            name = name,
-            protocol = "LOCKED",
-            address = "•••",
-            port = 0,
-            transportLabel = "Locked · .ZX",
-            source = ProfileSource.Sealed(Base64.encode(resealed)),
-            addedAt = currentTimeMillis(),
-            isLocked = true,
-            note = meta.note.takeIf { it.isNotBlank() },
-        )
-        when (VpnProfile.sourceOfPayload(payload) ?: throw ConfigParseException("This locked config holds a format ZedSecure cannot run")) {
-            is ProfileSource.Link, is ProfileSource.RawJson, is ProfileSource.SingBox -> profile.toXrayConfigJson()
-            else -> Unit
+        val root = runCatching { json.parseToJsonElement(payload) as? JsonObject }.getOrNull()
+        val bundleEntries = if (root?.get("format")?.toString()?.trim('"') == "zx_locked_bundle_v1") {
+            val configs = root["configs"] as? JsonArray ?: throw ConfigParseException("Invalid ZX bundle")
+            configs.map { item ->
+                val obj = item as? JsonObject ?: throw ConfigParseException("Invalid ZX bundle item")
+                val itemName = obj["name"]?.toString()?.trim('"').orEmpty()
+                val itemPayload = obj["payload"]?.let { element ->
+                    runCatching { json.decodeFromJsonElement<String>(element) }.getOrNull()
+                } ?: throw ConfigParseException("Invalid ZX bundle payload")
+                itemName to itemPayload
+            }.also { if (it.isEmpty()) throw ConfigParseException("Empty ZX bundle") }
+        } else listOf(meta.nameEn.ifBlank { meta.nameFa } to payload)
+
+        // Pre-allocate new identities for every portable profile. Chain references are
+        // remapped against this table so imported Proxy/Cross Chains remain connected.
+        val portableProfiles = bundleEntries.mapNotNull { (_, itemPayload) ->
+            VpnProfile.fromLockedSharePayload(itemPayload)
         }
-        _profiles.value = _profiles.value + profile
+        val portableIds = portableProfiles.map { it.id }
+        require(portableIds.distinct().size == portableIds.size) {
+            "بسته شامل شناسه تکراری برای کانفیگ‌ها است."
+        }
+        val importedIds = portableProfiles.associate { it.id to newId() }
+
+        val imported = bundleEntries.mapIndexed { index, entry ->
+            val (entryName, originalPayload) = entry
+            val portable = VpnProfile.fromLockedSharePayload(originalPayload)
+            val portableProfile = portable?.let { original ->
+                val remappedSource = when (val source = original.source) {
+                    is ProfileSource.ProxyChain -> {
+                        require(source.memberIds.all { it in importedIds }) {
+                            "بسته ناقص است؛ اعضای زنجیره داخل بسته وجود ندارند."
+                        }
+                        source.copy(memberIds = source.memberIds.map { importedIds.getValue(it) })
+                    }
+                    is ProfileSource.CrossChain -> {
+                        require(source.innerId in importedIds && source.outerId in importedIds) {
+                            "بسته ناقص است؛ کانفیگ‌های زنجیره ترکیبی داخل بسته وجود ندارند."
+                        }
+                        source.copy(
+                            innerId = importedIds.getValue(source.innerId),
+                            outerId = importedIds.getValue(source.outerId),
+                        )
+                    }
+                    is ProfileSource.AutoSelect -> throw ConfigParseException(
+                        "Auto Select needs its original subscription and cannot be imported as a standalone profile.",
+                    )
+                    is ProfileSource.Sealed -> throw ConfigParseException(
+                        "Nested locked files are not supported inside a ZX pack.",
+                    )
+                    else -> source
+                }
+                original.copy(
+                    id = importedIds.getValue(original.id),
+                    name = entryName.ifBlank { original.name },
+                    source = remappedSource,
+                    isLocked = false,
+                    subscriptionId = "",
+                    lastPingMs = null,
+                    bytesDown = 0L,
+                    bytesUp = 0L,
+                    note = null,
+                    dnsAutoManaged = false,
+                )
+            }
+            val configPayload = portableProfile?.lockedSharePayload() ?: originalPayload
+            val source = VpnProfile.sourceOfPayload(configPayload)
+                ?: throw ConfigParseException("This locked config holds a format ZX VPN cannot run")
+            val name = entryName.ifBlank {
+                val base = meta.nameEn.ifBlank { meta.nameFa }.ifBlank { "Locked config" }
+                if (bundleEntries.size > 1) base + " " + (index + 1) else base
+            }
+            val resealed = ZsxCrypto.seal(
+                ZsxSealRequest(
+                    configPayload = configPayload,
+                    nameEn = name,
+                    nameFa = name,
+                    note = meta.note,
+                    expiresAt = meta.expiresAt,
+                    password = null,
+                ),
+            )
+            val profile = VpnProfile(
+                // The inner profile ID is already remapped for dependent chain references.
+                id = portableProfile?.id ?: newId(),
+                name = name,
+                protocol = "LOCKED",
+                address = "•••",
+                port = 0,
+                transportLabel = "Locked · .ZX",
+                source = ProfileSource.Sealed(Base64.encode(resealed)),
+                addedAt = currentTimeMillis(),
+                isLocked = true,
+                note = meta.note.takeIf { it.isNotBlank() },
+            )
+            // Validate executable Xray/sing-box payloads on the restored profile itself.
+            // A portable wrapper is not a raw Xray JSON document and must not be fed to
+            // configJsonFromPayload through the outer sealed-card metadata.
+            val validationProfile = portableProfile ?: profile
+            when (source) {
+                is ProfileSource.Link, is ProfileSource.SingBox -> validationProfile.toXrayConfigJson()
+                is ProfileSource.RawJson -> {
+                    if (dev.cluvex.zedsecure.domain.config.AetherProfile.decode(configPayload) == null) {
+                        validationProfile.toXrayConfigJson()
+                    }
+                }
+                else -> Unit
+            }
+            profile
+        }
+        _profiles.value = _profiles.value + imported
         persistProfiles()
-        if (_activeId.value == null) setActive(profile.id)
-        profile
+        if (_activeId.value == null) setActive(imported.first().id)
+        imported
     }
 
     private fun persistProfiles() {
@@ -1565,7 +1740,7 @@ class ConfigRepository(private val store: KeyValueStore) {
 
         val DEFAULT_UA = "v2rayNG/${AppInfo.versionName}"
 
-        val ALT_UA = "ZedSecure/${AppInfo.versionName}"
+        val ALT_UA = "ZX-VPN/${AppInfo.versionName}"
 
         const val SING_BOX_UA = "SFA/1.14.4 (sing-box 1.14.4)"
 

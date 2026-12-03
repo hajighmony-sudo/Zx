@@ -104,6 +104,8 @@ object XrayJsonBuilder {
 
     private const val FAKEDNS_POOL = "198.18.0.0/15"
     private val KNOWN_DNS_HOSTS = mapOf(
+        "doh.cleanbrowsing.org" to listOf("185.228.168.168", "185.228.169.168"),
+        "family-filter-dns.cleanbrowsing.org" to listOf("185.228.168.168", "185.228.169.168"),
         "cloudflare-dns.com" to listOf("104.16.248.249", "104.16.249.249"),
         "dns.cloudflare.com" to listOf("162.159.61.8", "172.64.41.8"),
         "one.one.one.one" to listOf("1.1.1.1", "1.0.0.1"),
@@ -163,7 +165,10 @@ object XrayJsonBuilder {
         val net = server.transport.network.lowercase()
         if (net in REMOVED_NETWORKS) throw UnsupportedTransportException(net)
 
-        val configDns = server.dnsServers.mapNotNull(::dnsServerAddress)
+        // A per-server DNS override must not replace the family resolver while GHOST
+        // content protection is active.
+        val configDns = if (options.adultContentProtectionEnabled) emptyList()
+            else server.dnsServers.mapNotNull(::dnsServerAddress)
         val withDns = if (configDns.isEmpty()) options else options.copy(serverDns = configDns)
         return assemble(socksPort, withDns, forSpeedtest) { add(proxyOutbound(server, withDns)) }
     }
@@ -177,14 +182,16 @@ object XrayJsonBuilder {
         front: EngineFront,
         socksPort: Int = LocalProxy.SOCKS_PORT,
         options: BuildOptions = BuildOptions(),
-        remoteDns: String = ENGINE_REMOTE_DNS,
+        remoteDns: String = options.remoteDns,
     ): String {
         val frontOptions = options.copy(
             carrier = false,
             localDns = true,
             dialerSocksPort = null,
             serverDns = emptyList(),
-            remoteDns = streamDns(remoteDns),
+            remoteDns = streamDns(
+                if (options.adultContentProtectionEnabled) options.remoteDns else remoteDns,
+            ),
             engineFront = front,
         )
         return assemble(socksPort, frontOptions, forSpeedtest = false) { add(engineOutbound(front.port)) }
@@ -593,7 +600,18 @@ object XrayJsonBuilder {
             }
             val geo = options.geoAssetsAvailable
 
-            val rules = if (forSpeedtest) emptyList() else effectiveRules(options.rulesets, geo, options.networkType, options.geoCodes)
+            val configuredRules = if (forSpeedtest) emptyList() else
+                effectiveRules(options.rulesets, geo, options.networkType, options.geoCodes)
+            val adultRules = if (!forSpeedtest && options.adultContentProtectionEnabled) buildList {
+                val blocked = RuleValidation.usableDomains(options.adultBlockDomains, geo, options.geoCodes)
+                if (blocked.isNotEmpty()) add(
+                    EffectiveRule(blocked, emptyList(), "", "", emptyList(), "block"),
+                )
+                // DNS-over-TLS and DNS-over-QUIC normally use port 853.
+                add(EffectiveRule(emptyList(), emptyList(), "853", "tcp,udp", emptyList(), "block"))
+            } else emptyList()
+            // GHOST policy is evaluated first and is included in DNS split/hosts handling.
+            val rules = adultRules + configuredRules
 
             val dnsSplit = if (forSpeedtest) DnsSplit() else dnsSplit(rules, options, endpointHosts)
             if (!forSpeedtest) put("dns", dns(options, dnsSplit))
@@ -623,8 +641,20 @@ object XrayJsonBuilder {
                         }
                     }
 
+                    if (adultRules.isNotEmpty()) {
+                        adultRules.forEach { r ->
+                            addJsonObject {
+                                put("type", "field")
+                                put("outboundTag", resolveOutboundTag(r.outboundTag))
+                                if (r.domains.isNotEmpty()) putJsonArray("domain") { r.domains.forEach { add(it) } }
+                                if (r.port.isNotBlank()) put("port", r.port)
+                                if (r.network.isNotBlank()) put("network", r.network)
+                                if (r.protocol.isNotEmpty()) putJsonArray("protocol") { r.protocol.forEach { add(it) } }
+                            }
+                        }
+                    }
                     if (options.rulesets.isNotEmpty()) {
-                        rules.forEach { r ->
+                        configuredRules.forEach { r ->
                             addJsonObject {
                                 put("type", "field")
                                 put("outboundTag", resolveOutboundTag(r.outboundTag))
@@ -719,6 +749,10 @@ object XrayJsonBuilder {
         val customProxyRules: List<String> = emptyList(),
         val customDirectRules: List<String> = emptyList(),
         val customBlockRules: List<String> = emptyList(),
+
+        /** GHOST content rules are kept separate so rulesets cannot shadow them. */
+        val adultContentProtectionEnabled: Boolean = false,
+        val adultBlockDomains: List<String> = emptyList(),
 
         val rulesets: List<dev.cluvex.zedsecure.domain.model.RulesetItem> = emptyList(),
 

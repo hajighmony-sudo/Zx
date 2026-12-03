@@ -4,12 +4,21 @@ run-name: Build latest GP Android APKs
 
 on:
   workflow_dispatch:
+  push:
+    branches:
+      - GP
+    paths:
+      - 'shared/src/**'
+      - 'app/src/**'
+      - 'gradle.properties'
+      - 'build.gradle.kts'
+      - 'settings.gradle.kts'
+      - '.github/workflows/android-latest-gp.yml'
 
-# This workflow is intentionally manual. It always checks out the newest commit
-# on GP, regardless of which branch was selected in the Actions UI.
+# Every run checks out the newest commit on GP.
 concurrency:
   group: build-latest-gp-apk
-  cancel-in-progress: false
+  cancel-in-progress: true
 
 permissions:
   contents: read
@@ -35,6 +44,60 @@ jobs:
       - name: Set up Gradle
         uses: gradle/actions/setup-gradle@v5
 
+      # Use the same Google-hosted Maven Central mirror as the main GP validation workflow.
+      - name: Configure Google-hosted Maven Central mirror
+        shell: bash
+        run: |
+          set -euo pipefail
+          cat > "$RUNNER_TEMP/zx-maven-central-mirror.init.gradle" <<'EOF'
+          import org.gradle.api.artifacts.repositories.MavenArtifactRepository
+
+          def replaceRetiredComposeRepo = { repository ->
+              if (repository instanceof MavenArtifactRepository &&
+                  repository.url.toString().contains("maven.pkg.jetbrains.space/public/p/compose/dev")) {
+                  repository.setUrl(uri("https://packages.jetbrains.team/maven/p/cmp/dev"))
+              }
+          }
+
+          def installCentralMirror = { repositories ->
+              repositories.all { repository ->
+                  replaceRetiredComposeRepo(repository)
+                  // The Gradle Plugin Portal redirects Kotlin artifacts to Maven Central.
+                  // Exclude those artifacts here so the Google-hosted Central mirror
+                  // resolves them instead of hitting Central's rate-limited endpoint.
+                  if (repository instanceof MavenArtifactRepository &&
+                      repository.url.toString().contains("plugins.gradle.org/m2")) {
+                      repository.content { excludeGroup("org.jetbrains.kotlin") }
+                  }
+              }
+
+              def centralRepositories = repositories.findAll { repository ->
+                  repository instanceof MavenArtifactRepository &&
+                      (repository.url.toString().contains("repo.maven.apache.org/maven2") ||
+                       repository.url.toString().contains("repo1.maven.org/maven2"))
+              }
+
+              centralRepositories.each { repositories.remove(it) }
+
+              repositories.maven {
+                  name = "GoogleCloudMavenCentralMirror"
+                  url = uri("https://maven-central.storage-download.googleapis.com/maven2/")
+              }
+              // Do not re-add repo.maven.apache.org: the mirror above is the Central fallback.
+          }
+
+          gradle.settingsEvaluated { settings ->
+              installCentralMirror(settings.dependencyResolutionManagement.repositories)
+              installCentralMirror(settings.pluginManagement.repositories)
+          }
+
+          gradle.beforeProject { project ->
+              project.repositories.all { repository -> replaceRetiredComposeRepo(repository) }
+              project.repositories.whenObjectAdded { repository -> replaceRetiredComposeRepo(repository) }
+          }
+          EOF
+
+
       - name: Set up Go
         uses: actions/setup-go@v6
         with:
@@ -54,10 +117,26 @@ jobs:
         run: ./tools/get-cores.sh android
 
       - name: Run Android unit tests
-        run: ./gradlew --no-daemon --warning-mode all :app:testDebugUnitTest
+        shell: bash
+        run: |
+          set -euo pipefail
+          for attempt in 1 2 3 4; do
+            if ./gradlew --no-daemon --no-configuration-cache --warning-mode all --init-script "$RUNNER_TEMP/zx-maven-central-mirror.init.gradle" :app:testDebugUnitTest; then exit 0; fi
+            if [ "$attempt" -eq 4 ]; then exit 1; fi
+            echo "Gradle dependency resolution/build failed; retrying in 30 seconds (attempt $attempt/4)"
+            sleep 30
+          done
 
       - name: Build debug APKs
-        run: ./gradlew --no-daemon --warning-mode all :app:assembleDebug
+        shell: bash
+        run: |
+          set -euo pipefail
+          for attempt in 1 2 3 4; do
+            if ./gradlew --no-daemon --no-configuration-cache --warning-mode all --init-script "$RUNNER_TEMP/zx-maven-central-mirror.init.gradle" :app:assembleDebug; then exit 0; fi
+            if [ "$attempt" -eq 4 ]; then exit 1; fi
+            echo "Gradle dependency resolution/build failed; retrying in 30 seconds (attempt $attempt/4)"
+            sleep 30
+          done
 
       - name: Prepare and verify APK files
         shell: bash
